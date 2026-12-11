@@ -99,6 +99,32 @@ module Ginseng
       assert_equal(100, @command.stdout.bytesize)
     end
 
+    # 🔴 **行の途中で超えても、改行を待たずに止める (#783 Codex P2)。** `each_line` で読んでいた頃は、
+    # 子が次の改行を書くまで（ここでは眠り終わるまで）止められなかった。
+    def test_with_io_stops_in_the_middle_of_a_line
+      nap = unique_sleep
+      sink = StringIO.new
+      @command.args = ['sh', '-c', "printf '12345678\\n'; printf ab; #{nap}"]
+      started = monotonic
+
+      assert_raise(TooLargeError) {@command.exec(io: sink, max_bytes: 10)}
+
+      assert_operator(monotonic - started, :<, 5)
+      assert_equal("12345678\n", sink.string)
+      assert_equal("12345678\na", @command.stdout)
+      assert_empty(running(nap))
+    end
+
+    # ⚠ 改行の無い最後の行も流す（上限の無いときの `each_line` と同じ）。
+    def test_with_io_streams_the_last_line_without_newline
+      sink = StringIO.new
+      @command.args = ['sh', '-c', 'printf "a\\nb"']
+
+      assert_equal(0, @command.exec(io: sink, max_bytes: 100))
+      assert_equal("a\nb", sink.string)
+      assert_equal("a\nb", @command.stdout)
+    end
+
     # 🔴 **文言にコマンドを載せない。** 行は伏せる（`log_exec` と同じ）。
     def test_masks_the_log
       logger = Logger.new

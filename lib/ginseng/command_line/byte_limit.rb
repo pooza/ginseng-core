@@ -42,19 +42,38 @@ module Ginseng
       end
 
       # 上限つきでパイプを読む。超えたらブロックを呼び、残りは読み捨てて、上限までの分を返す。
-      # ⚠ 流すときは 1 行ずつ（`Stream#drain` と同じ）。⚠ 1 行は上限 ＋ 1 バイトで区切る —
-      # 改行の無い巨大な行も、上限を超えた時点で止まる。
+      # ⚠ 流すときは 1 行ずつ（`Stream#drain` と同じ）。超えた行（上限をまたぐ行）は流さない。
+      # 🔴 **流すときも `each_line` で読まない (#783 Codex P2)。** `each_line` は改行か EOF が来るまで
+      # 戻らないので、行の途中で上限を超えた子（`12345678\n` のあと `ab` を書いて眠る・上限 10）を、
+      # 子が次の改行を書くまで止められなかった（締切が無ければ永久に）。読めた分ずつ数え、行は自前で切る。
       def drain_limited(io, sink, max_bytes, &)
         return read_limited(io, max_bytes, &) unless sink
-        buffer = String.new(encoding: io.external_encoding || Encoding.default_external)
-        patterns = nil
-        io.each_line(max_bytes + 1) do |line|
-          break overflow(io, buffer, line, max_bytes, &) if over?(buffer, line, max_bytes)
-          buffer << line
-          patterns ||= stream_mask_patterns(line.encoding)
-          sink.write(mask_line(line, patterns)) if sink.live?
+        encoding = io.external_encoding || Encoding.default_external
+        buffer = String.new(encoding: Encoding::BINARY)
+        pending = String.new(encoding: Encoding::BINARY)
+        patterns = stream_mask_patterns(encoding)
+        loop do
+          chunk = io.readpartial(CHUNK_BYTES)
+          allowed = chunk.byteslice(0, max_bytes - buffer.bytesize)
+          emit_lines(pending << allowed, sink, patterns, encoding)
+          break overflow(io, buffer, chunk, max_bytes, &) if over?(buffer, chunk, max_bytes)
+          buffer << chunk
+        rescue EOFError
+          emit_line(pending, sink, patterns, encoding) unless pending.empty?
+          break
         end
-        return buffer
+        return buffer.force_encoding(encoding)
+      end
+
+      # 改行までを 1 行ずつ流し、改行の無い残りは `pending` に残す。
+      def emit_lines(pending, sink, patterns, encoding)
+        while (index = pending.index("\n"))
+          emit_line(pending.slice!(0..index), sink, patterns, encoding)
+        end
+      end
+
+      def emit_line(line, sink, patterns, encoding)
+        sink.write(mask_line(line.force_encoding(encoding), patterns)) if sink.live?
       end
 
       # ⚠ 読む単位は `CHUNK_BYTES`。全体はパイプの符号化にする（`IO#read` と同じ）。
