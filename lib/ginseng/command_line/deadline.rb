@@ -104,9 +104,15 @@ module Ginseng
         readers = child.pipes.each_with_index.map do |io, index|
           reader(child, index, io, sink, max_bytes)
         end
-        unless await(child, readers, deadline)
+        if await(child, readers, deadline)
+          # ⚠ 二重の守り。`await` は超えた知らせを見たら nil を返すので、ここへは来ないはず。
+          overflow!(child, readers, max_bytes) if child.overflow
+        else
+          # 🔴 **止める前に、どちらで止めたかを決める（7.3.0 リリース前レビュー）。** 止めている間
+          # （TERM を受けた子が出力を吐く）に超えても、締切が先なら締切（`Timeout::Error`）。
+          overflowed = child.overflow
           terminate(child, readers)
-          child.overflow ? overflow!(child, readers, max_bytes) : expire!(child, readers, timeout)
+          overflowed ? overflow!(child, readers, max_bytes) : expire!(child, readers, timeout)
         end
         @stdout, @stderr = readers.map(&:value)
         @status = exit_status(child)
