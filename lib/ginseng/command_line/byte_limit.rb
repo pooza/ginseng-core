@@ -89,8 +89,13 @@ module Ginseng
         return head
       end
 
+      # 🔴 **流し先へは、読んだ全体と切り離した文字列を渡す (#784 Codex P2)。** `byteslice` の末尾の切り出しは
+      # 全体と記憶を共有する（`.b` / `dup` も同じ）ので、行を持ち続ける流し先（非同期のロガーなど）が
+      # 全体を手放させず、足すたびの複製が積み上がる。⚠ 空の文字列へ `<<` で足すと、本当に複製される。
       def emit_line(line, sink, patterns, encoding)
-        sink.write(mask_line(line.force_encoding(encoding), patterns)) if sink.live?
+        return unless sink.live?
+        copy = String.new(encoding: Encoding::BINARY) << line
+        sink.write(mask_line(copy.force_encoding(encoding), patterns))
       end
 
       # ⚠ 読む単位は `CHUNK_BYTES`。全体はパイプの符号化にする（`IO#read` と同じ）。

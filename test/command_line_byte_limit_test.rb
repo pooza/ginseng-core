@@ -175,6 +175,21 @@ module Ginseng
       assert_equal(27_000_000, @command.stdout.bytesize)
     end
 
+    # 🔴 **流し先へ渡す行は、読んだ全体と記憶を共有しない (#784 Codex P2)。** 共有していると、行を
+    # 持ち続ける流し先が全体を手放させない。
+    def test_with_io_hands_out_detached_lines
+      require 'objspace'
+      lines = []
+      sink = Object.new
+      sink.define_singleton_method(:write) {|line| lines.push(line)}
+      # ⚠ 短い文字列は共有されない（埋め込みになる）ので、行は 100 バイトにする。
+      @command.args = ['sh', '-c', 'printf "%0100d\\n%0100d\\n" 1 2']
+
+      assert_equal(0, @command.exec(io: sink, max_bytes: 1000))
+      assert_equal(2, lines.size)
+      lines.each {|line| assert_not_match(/"shared":true/, ObjectSpace.dump(line))}
+    end
+
     # 🔴 **締切が先なら締切（7.3.0 リリース前レビュー）。** TERM を受けて出力を吐く子でも、
     # 止めている間に超えたのを上限のほうへ数えない。
     def test_deadline_first_wins_over_the_limit
