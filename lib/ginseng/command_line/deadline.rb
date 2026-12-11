@@ -71,7 +71,10 @@ module Ginseng
       # 起こした子。
       # - `keeper` / `gate`: 番人の pid と、その標準入力の書く側（命令を書く口）
       # - `status`: コマンドの終了状態（回収済みなら入る。横取りされたら `LOST`）
-      Child = Struct.new(:keeper, :gate, :pid, :pipes, :status)
+      # - `events`: 読み手からの知らせ（読み終えた・上限を超えた）。→ `drained?`
+      # - `done`: 読み終えた読み手の番号（`events` から受け取った分）
+      # - `overflow`: 上限を超えた読み手の番号（→ `ByteLimit`）
+      Child = Struct.new(:keeper, :gate, :pid, :pipes, :status, :events, :done, :overflow)
 
       # コマンドを、ほかの誰かに回収された印 (#684 Codex P1)。
       # ⚠ ホストが `SIGCHLD` を無視していたり、別のスレッドが `Process.wait(-1)` を回して
@@ -91,15 +94,19 @@ module Ginseng
       end
 
       # ⚠ `sink` は `exec(io:)` の流し先（→ `Stream`）。nil なら流さない。
-      def capture_until(timeout, sink = nil)
-        deadline = monotonic + timeout
+      # ⚠ `max_bytes` は出力の上限（→ `ByteLimit`）。上限だけで締切が無いときも、この経路を通る
+      # （超えたときにグループごと止めるため）。そのときは、締切なしで待つ。
+      def capture_until(timeout, sink = nil, max_bytes = nil)
+        deadline = monotonic + timeout if deadline?(timeout)
         child = nil
         uninterruptible {child = spawn_group}
         sink&.pid = child.pid
-        readers = child.pipes.map {|io| reader(io, sink)}
+        readers = child.pipes.each_with_index.map do |io, index|
+          reader(child, index, io, sink, max_bytes)
+        end
         unless await(child, readers, deadline)
           terminate(child, readers)
-          expire!(child, readers, timeout)
+          child.overflow ? overflow!(child, readers, max_bytes) : expire!(child, readers, timeout)
         end
         @stdout, @stderr = readers.map(&:value)
         @status = exit_status(child)
@@ -128,8 +135,17 @@ module Ginseng
       # ⚠ 流し先があれば 1 行ずつ流す（→ `Stream#drain`）。締切で止められたら、それまでに流した分は
       # 流し先に残る。
       # `stdout` / `stderr` の扱いは流さないときと同じ（→ `expire!`）。
-      def reader(io, sink = nil)
-        return Thread.new {Thread.handle_interrupt(Object => :immediate) {drain(io, sink)}}
+      # ⚠⚠ **読み終えたら（止められても）`events` へ知らせる。** 待つ側は知らせで起きる（→ `drained?`）。
+      # ⚠ 上限を超えたら、それも知らせる（読み手はそのまま読み捨てを続ける）。
+      def reader(child, index, io, sink = nil, max_bytes = nil)
+        return Thread.new do
+          Thread.handle_interrupt(Object => :immediate) do
+            next drain(io, sink) unless max_bytes
+            drain_limited(io, sink, max_bytes) {child.events << [:overflow, index]}
+          end
+        ensure
+          child.events << [:done, index]
+        end
       end
 
       # ⚠⚠ **プロセスグループごと起こす。** `to_s` はシェルを経由しうるので、子の番号だけに
@@ -144,7 +160,7 @@ module Ginseng
         keeper = Process.spawn(*KEEPER, pgroup: true, in: gate_r, out: File::NULL, err: File::NULL)
         pid = Process.spawn(*spawn_args, **spawn_options, pgroup: keeper,
           in: File::NULL, out: out_w, err: err_w)
-        return Child.new(keeper, gate_w, pid, [out_r, err_r])
+        return Child.new(keeper, gate_w, pid, [out_r, err_r], nil, Thread::Queue.new, [])
       ensure
         # ⚠ 子へ渡した端は必ず閉じる — こちらが握ったままだと、読み手が EOF に達しない。
         [gate_r, out_w, err_w].each {|io| io&.close}
@@ -180,14 +196,29 @@ module Ginseng
       # ⚠⚠ **出力を読み切るところまで締切に含める。** コマンドが終わっても、パイプを握った
       # 子孫（`sh -c 'sleep 30 &'`）が残っていると読み手は戻らない。
       # ⚠ 出力を出さないコマンドでは、読み手はコマンドが終わるまで戻らないので、待ち方は変わらない。
+      # ⚠ 出力が上限を超えたら、そこで nil（→ `ByteLimit`）。
       def await(child, readers, deadline)
-        return nil unless drained?(readers, deadline)
+        return nil unless drained?(child, readers, deadline, stop_on_overflow: true)
         return reap(child, deadline)
       end
 
       # 出力のパイプが両方とも閉じたか（＝生きている書き手が 1 つも残っていないか）。
-      def drained?(readers, deadline)
-        return readers.all? {|reader| reader.join(remaining(deadline))}
+      # `deadline` が nil なら、閉じるまで待つ。
+      #
+      # ⚠⚠ **読み手を 1 本ずつ `join` で待たない (#772)。** 上限を超えた知らせは、待っていない側の
+      # 読み手から来る — `join` していると、待っている側が閉じるまで（締切が無ければ永久に）
+      # 気づけない。読み手からの知らせ（`events`）で起きる。
+      # ⚠ 読み終えた知らせは、受け取った分だけ数える（`done`）。何度呼んでも続きから数える。
+      # ⚠ 全部読み終えたら、読み手のスレッドの終わりを待つ（知らせの直後はまだ生きている）。
+      def drained?(child, readers, deadline, stop_on_overflow: false)
+        while child.done.size < readers.size
+          return false if stop_on_overflow && child.overflow
+          kind, index = child.events.pop(timeout: remaining(deadline))
+          return false unless kind
+          kind == :done ? child.done << index : child.overflow ||= index
+        end
+        readers.each(&:join)
+        return true
       end
 
       # コマンドを回収する。`deadline` までに終わらなければ nil（回収しない）。
@@ -199,8 +230,8 @@ module Ginseng
         loop do
           uninterruptible {child.status = wait_child(child.pid)}
           return child.status if child.status
-          return nil if monotonic >= deadline
-          sleep([interval, remaining(deadline)].min)
+          return nil if deadline && monotonic >= deadline
+          sleep([interval, remaining(deadline)].compact.min)
           interval = [interval * 2, REAP_INTERVAL_MAX].min
         end
       end
@@ -226,13 +257,13 @@ module Ginseng
       def terminate(child, readers)
         order(child, 'TERM')
         deadline = monotonic + KILL_GRACE_SECONDS
-        reap(child, deadline) if drained?(readers, deadline)
+        reap(child, deadline) if drained?(child, readers, deadline)
         order(child, 'KILL') unless finished?(child, readers)
       end
 
-      # コマンドを回収済みで、出力も読み切ったか。
+      # コマンドを回収済みで、出力も読み切ったか。⚠ 届いている知らせは、待たずに受け取ってから見る。
       def finished?(child, readers)
-        return !child.status.nil? && readers.none?(&:alive?)
+        return !child.status.nil? && drained?(child, readers, monotonic)
       end
 
       # 🔴🔴 **止められなかったことを、止めたことにしない (#684 Codex P1 / P2)。**
@@ -246,12 +277,21 @@ module Ginseng
       # ⚠ **締切までに出ていた出力は捨てない。** 読み終えた分を `stdout` / `stderr` に残す
       # （ffmpeg が TERM で出す末尾など、診断に要る）。読み終えていない側は nil。
       def expire!(child, readers, timeout)
-        stopped = drained?(readers, monotonic + DRAIN_GRACE_SECONDS)
-        @pid = pid = child.pid
-        @stdout, @stderr = readers.map {|reader| reader.value unless reader.alive?}
-        log_expired(pid, timeout, stopped:)
-        detail = stopped ? '' : "; still running: output still held, pid #{pid}"
+        stopped = settle(child, readers)
+        log_expired(child.pid, timeout, stopped:)
+        detail = stopped ? '' : "; still running: output still held, pid #{child.pid}"
         raise Timeout::Error, "execution expired (#{timeout}s#{detail})"
+      end
+
+      # 止めたあと、出力が閉じるのを少し待って（＝止まったかを測って）、読み終えた分を残す。
+      # ⚠ 読み終えていない側は nil。⚠ 締切（`expire!`）と上限（`ByteLimit#overflow!`）の共通部分。
+      def settle(child, readers)
+        stopped = drained?(child, readers, monotonic + DRAIN_GRACE_SECONDS)
+        @pid = child.pid
+        @stdout, @stderr = readers.each_with_index.map do |reader, index|
+          reader.value if child.done.include?(index)
+        end
+        return stopped
       end
 
       # 🔴 **`log_exec` と同じ伏せ方にする（4.1.0 リリース前レビュー）。** `masked(to_s)` は
@@ -314,7 +354,9 @@ module Ginseng
         return nil
       end
 
+      # ⚠ `deadline` が nil（締切なし）なら nil。
       def remaining(deadline)
+        return nil unless deadline
         return [deadline - monotonic, 0].max
       end
 
