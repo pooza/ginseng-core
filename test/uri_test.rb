@@ -28,6 +28,21 @@ module Ginseng
       end
     end
 
+    # 🔴 **読めない候補があっても、残りを拾って例外にしない (#779)。**
+    def test_scan_skips_unparsable_candidates
+      ['https://example.com:99999/a', 'https://[example.com]/a', 'https://evil.example\\@good.example/'].each do |bad|
+        assert_raises(Addressable::URI::InvalidURIError) {URI.parse(bad)}
+        assert_equal(['https://example.com/a', 'https://example.com/b'],
+          URI.scan("見て https://example.com/a と #{bad} と https://example.com/b").map(&:to_s))
+      end
+      assert_empty(URI.scan('https://example.com:99999/a').to_a)
+
+      # ⚠ 利用側のブロックが上げたものは飲まない。
+      assert_raises(Addressable::URI::InvalidURIError) do
+        URI.scan('https://example.com/a') {|_| raise Addressable::URI::InvalidURIError}
+      end
+    end
+
     # 🔴 **URL の直後の全角の句読点・括弧から先を含めない (#721)。**
     def test_scan_stops_at_fullwidth_punctuation
       assert_equal(['https://example.com/a'], URI.scan('見て https://example.com/a。次の文').map(&:to_s))

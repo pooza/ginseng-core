@@ -66,10 +66,19 @@ module Ginseng
     SCAN_TERMINATORS = '。、，．！？：；（）「」『』【】〔〕〈〉《》［］｛｝｡､｢｣'
     private_constant :SCAN_TERMINATORS
 
+    # 🔴 **読めない候補は飛ばす (#779)。** 本文の中の URL らしき文字列は利用側が選べない入力なので、
+    # 1 つ読めないだけで全体を例外にしない。addressable 2.10.0（床・#774）で、範囲外のポート・
+    # 角括弧の中が IP でないホスト・userinfo の `\` などが parse の段階で例外になった。
+    # ⚠ 飛ばした候補は利用側から見えない（URL として数えない・外さない・書き換えない）。
+    # ⚠ yield は rescue の外に置く。利用側のブロックが上げた `InvalidURIError` まで飲まない。
     def self.scan(text)
       return enum_for(__method__, text) unless block_given?
       return text.clone.scan(scan_pattern(text.encoding)) do |link|
-        yield URI.parse(link.gsub(/[[:cntrl:]]/, ''))
+        uri = URI.parse(link.gsub(/[[:cntrl:]]/, ''))
+      rescue InvalidURIError
+        next
+      else
+        yield uri
       end
     end
 
