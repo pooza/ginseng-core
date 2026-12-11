@@ -180,7 +180,7 @@ module Ginseng
     # 子をプロセスグループごと止めて `TooLargeError`。締切・`io:` と併せて使える。詳細は `ByteLimit`。
     def exec(timeout: nil, io: nil, max_bytes: nil)
       sink = stream_sink(io)
-      max_bytes = byte_limit(max_bytes)
+      max_bytes = byte_limit(max_bytes, timeout)
       @stdout, @stderr, @status, @pid = nil
       secs = Time.elapse do
         if (deadline?(timeout) || max_bytes) && !environment_class.win?

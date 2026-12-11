@@ -155,6 +155,70 @@ module Ginseng
       assert_match(/still running/, error.message)
     end
 
+    # 🔴 **流す経路でも `secrets=` を伏せる。** 行を自前で切るので、`Stream#drain` とは別に固定する。
+    # ⚠ 秘密を 2 回の書き込みに分け、読む単位の境目をまたがせる。
+    def test_with_io_masks_secrets
+      sink = StringIO.new
+      @command.secrets = ['s3cret']
+      @command.args = ['sh', '-c', 'printf "pre s3"; sleep 0.3; printf "cret post\\nlast s3cret"']
+
+      assert_equal(0, @command.exec(io: sink, max_bytes: 1000))
+      assert_equal("pre [FILTERED] post\nlast [FILTERED]", sink.string)
+    end
+
+    # 🔴 **細かい行を流しても遅くならない（7.3.0 リリース前レビュー）。** 行ごとに残りを詰め直す形では
+    # 13 倍遅く、締切つきで終わるはずのコマンドが締切で止められた。
+    def test_with_io_streams_many_short_lines_in_time
+      @command.args = ['sh', '-c', 'yes abcdefgh | head -n 3000000']
+
+      assert_equal(0, @command.exec(io: StringIO.new, timeout: 10, max_bytes: 100_000_000))
+      assert_equal(27_000_000, @command.stdout.bytesize)
+    end
+
+    # 🔴 **流し先へ渡す行は、読んだ全体と記憶を共有しない (#784 Codex P2)。** 共有していると、行を
+    # 持ち続ける流し先が全体を手放させない。
+    def test_with_io_hands_out_detached_lines
+      require 'objspace'
+      lines = []
+      sink = Object.new
+      sink.define_singleton_method(:write) {|line| lines.push(line)}
+      # ⚠ 短い文字列は共有されない（埋め込みになる）ので、行は 100 バイトにする。
+      @command.args = ['sh', '-c', 'printf "%0100d\\n%0100d\\n" 1 2']
+
+      assert_equal(0, @command.exec(io: sink, max_bytes: 1000))
+      assert_equal(2, lines.size)
+      lines.each {|line| assert_not_match(/"shared":true/, ObjectSpace.dump(line))}
+    end
+
+    # 🔴 **締切が先なら締切（7.3.0 リリース前レビュー）。** TERM を受けて出力を吐く子でも、
+    # 止めている間に超えたのを上限のほうへ数えない。
+    def test_deadline_first_wins_over_the_limit
+      @command.args = ['sh', '-c', 'trap "head -c 10000 /dev/zero; exit" TERM; sleep 5 & wait']
+
+      assert_raise(Timeout::Error) {@command.exec(timeout: 0.5, max_bytes: 100)}
+    end
+
+    # 🔴 **超えたあとも、パイプは閉じるまで読み捨てる。** 読むのをやめると、グループを抜けて
+    # 書き続ける相手を「止まった」と読む（読み手が先に終わるため）。⚠ 書き手は stdout だけを握る。
+    def test_keeps_draining_after_the_limit
+      omit('setsid is not available') unless system('command -v setsid >/dev/null 2>&1')
+      @command.args = ['sh', '-c', 'setsid sh -c "while :; do echo yyyyyyyy; done" 2>/dev/null & wait']
+
+      error = assert_raise(TooLargeError) {@command.exec(max_bytes: 1000)}
+
+      assert_match(/still running/, error.message)
+    end
+
+    # ⚠ 上限と併せて渡す締切も検査する。この経路は締切が無くても通るので、書き間違いが「締切なし」に化ける。
+    def test_rejects_invalid_timeouts_with_a_limit
+      @command.args = ['true']
+
+      [-1, '5'].each do |value|
+        assert_raise(ArgumentError, value.inspect) {@command.exec(timeout: value, max_bytes: 10)}
+      end
+      assert_equal(0, @command.exec(timeout: 0, max_bytes: 10))
+    end
+
     # ⚠ **受け取る側で検査する。** 0 や負の数を「上限なし」にしない。
     def test_rejects_invalid_limits
       @command.args = ['true']
