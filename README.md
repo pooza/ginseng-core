@@ -43,8 +43,31 @@ module MyApp
       return Config
     end
 
+    # ⚠ これも上書きする。省略すると名前・版・設定の置き場（`/usr/local/etc/<name>`）が
+    # gem 自身のもの（`ginseng-core`）になる。
+    def package_class
+      return Package
+    end
+
+    # ⚠ モジュールの特異メソッドは include で引き継がれないので、使うものを書く。
     def self.name
       return 'my-app'
+    end
+
+    def self.version
+      return Config.instance['/package/version']
+    end
+
+    def self.url
+      return Config.instance['/package/url']
+    end
+
+    def self.full_name
+      return "#{name} #{version}"
+    end
+
+    def self.user_agent
+      return "#{name}/#{version} (#{url})"
     end
   end
 
