@@ -16,6 +16,9 @@ module Ginseng
     # ⚠ 実行しながら出力を流す `exec(io:)` の中身も別ファイル (#745)。→ `Stream`
     include Stream
 
+    # ⚠ 出力の上限つきの `exec(max_bytes:)` の中身も別ファイル (#772)。→ `ByteLimit`
+    include ByteLimit
+
     # サブプロセスへ引き継がせない環境変数。詳細は child_env のコメント (#480)。
     UNSET_ENV_KEYS = ['RBENV_VERSION'].freeze
 
@@ -172,12 +175,16 @@ module Ginseng
     # ⚠ **`io:` を渡すと、実行しながら出力を 1 行ずつそこへ流す (#745)。** `write` を持つもの
     # （`$stderr` など）。`stdout` / `stderr` は流さないときと同じ値を持つ。締切とも併せて使える。
     # ⚠ 流す行は `secrets=` の値を伏せる。詳細は `Stream`。
-    def exec(timeout: nil, io: nil)
+    #
+    # ⚠ **`max_bytes:` を渡すと、出力に上限を付ける (#772)。** stdout / stderr のどちらかが超えたら、
+    # 子をプロセスグループごと止めて `TooLargeError`。締切・`io:` と併せて使える。詳細は `ByteLimit`。
+    def exec(timeout: nil, io: nil, max_bytes: nil)
       sink = stream_sink(io)
+      max_bytes = byte_limit(max_bytes)
       @stdout, @stderr, @status, @pid = nil
       secs = Time.elapse do
-        if deadline?(timeout) && !environment_class.win?
-          capture_until(timeout, sink)
+        if (deadline?(timeout) || max_bytes) && !environment_class.win?
+          capture_until(timeout, sink, max_bytes)
         else
           block = proc {capture(sink)}
           timeout ? Timeout.timeout(timeout, &block) : block.call
