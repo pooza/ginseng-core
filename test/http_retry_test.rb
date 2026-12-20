@@ -532,13 +532,7 @@ module Ginseng
     # 例外・`cause` の連鎖・行のどこにも秘密もホストも出さない。
     def test_unparsable_request_uri_is_wrapped
       urls = ['https://ho st.example/?token=SECRET', 'https://user:SECRET@ho st/', 'http://h.example:99999/?k=SECRET']
-      calls = {
-        get: ->(url) {@http.get(url)},
-        post: ->(url) {@http.post(url, body: {})},
-        upload: ->(url) {@http.upload(url, StringIO.new('x'))},
-        mkcol: ->(url) {@http.mkcol(url)},
-      }
-      urls.product(calls.to_a).each do |url, (name, call)|
+      urls.product(request_calls.to_a).each do |url, (name, call)|
         label = "#{name} #{url}"
         error = nil
         logged = capture_log {error = assert_raise(GatewayError, label) {call.call(url)}}
@@ -555,6 +549,78 @@ module Ginseng
           assert_not_include(text, 'ho st', label)
         end
       end
+    end
+
+    # 入口は 4 つ（`request` / `request_with_body` / `upload` / `mkcol`）。
+    def request_calls
+      return {
+        get: ->(url) {@http.get(url)},
+        post: ->(url) {@http.post(url, body: {})},
+        upload: ->(url) {@http.upload(url, StringIO.new('x'))},
+        mkcol: ->(url) {@http.mkcol(url)},
+      }
+    end
+
+    # 🔴🔴 **送れない URL は、送らずに `GatewayError` にする (#792)。** 撃ち直さず、行は 1 本。
+    # 例外・`cause`・行のどこにも中身を出さない。⚠ ホストの無い形は、空のホスト＝自分自身へ送っていた。
+    def test_unsendable_request_uri_is_refused
+      anything = stub_request(:any, /.*/)
+      unsupported = HTTParty::UnsupportedURIScheme
+      invalid = Addressable::URI::InvalidURIError
+      {
+        'mailto:SECRET' => [unsupported, 'mailto:[FILTERED]'],
+        'myapp:/callback?code=SECRET' => [unsupported, 'myapp:[FILTERED]'],
+        'ftp://h.example/SECRET' => [unsupported, 'ftp://h.example[FILTERED]'],
+        'https:SECRET' => [invalid, 'https:[FILTERED]'],
+        'https:/SECRET' => [invalid, 'https:[FILTERED]'],
+        'https:///SECRET' => [invalid, 'https:[FILTERED]'],
+        'http://:8080/SECRET' => [invalid, 'http:[FILTERED]'],
+        "https://b.example/\xFFSECRET" => [invalid, 'https://b.example[FILTERED]'],
+        "/\xFFSECRET" => [invalid, '[FILTERED]'],
+      }.to_a.product(request_calls.to_a).each do |(url, (cause, shown)), (name, call)|
+        label = "#{name} #{url.b.inspect}"
+        error = nil
+        logged = capture_log {error = assert_raise(GatewayError, label) {call.call(url)}}
+        line = logged.map {|v| @http.instance_variable_get(:@logger).create_message(v).to_json}.join
+
+        assert_instance_of(cause, error.cause, label)
+        assert_include(error.message, shown, label)
+        assert_equal([[1, :not_retryable, shown]], logged.map {|v| v.values_at(:count, :gave_up, :url)}, label)
+        [error.message, error.cause.message, line].each {|text| assert_not_include(text, 'SECRET', label)}
+      end
+
+      assert_not_requested(anything)
+    end
+
+    # ⚠ **`host_validator` の拒否が先に効くこと (#792)。** 利用側は `rejection` と `Rejected host` で
+    # 再送や通知を分けている。通した場合は、こちらが止める。拒否の行にも中身を出さない。
+    def test_host_validator_comes_before_the_sendable_check
+      anything = stub_request(:any, /.*/)
+      cases = {false => :rejected_host, true => nil}
+      ['http://:8080/SECRET', 'mailto:SECRET'].each do |url|
+        cases.each do |allowed, rejection|
+          error = nil
+          logged = capture_log do
+            error = assert_raise(GatewayError, url) {@http.get(url, host_validator: ->(_host) {allowed})}
+          end
+
+          assert_equal(rejection, error.rejection, url)
+          assert_equal(1, logged.size, url)
+          assert_not_include(@http.instance_variable_get(:@logger).create_message(logged.first).to_json, 'SECRET', url)
+        end
+      end
+
+      assert_not_requested(anything)
+    end
+
+    # ⚠ **送れるものは止めないこと (#792)。** `webcal` は HTTParty が受け付け、利用側が使う。
+    def test_sendable_request_uri_is_sent
+      anything = stub_request(:get, /.*/).to_return(status: 200, body: 'ok')
+      urls = ['HTTPS://h.example/a', 'webcal://h.example/a.ics', 'http://[::1]:8080/', 'https://h.example/あ', '/api']
+
+      urls.each {|url| assert_equal(200, @http.get(url).code, url)}
+
+      assert_requested(anything, times: urls.size)
     end
 
     # ⚠ **`host_validator` を渡した経路も `repeat` を通る**ので、同じく縮める。
