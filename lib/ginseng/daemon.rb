@@ -58,8 +58,15 @@ module Ginseng
       exec(command.to_s)
     end
 
+    # 自分のプロセスグループ全体へ TERM を送る。⚠ 自分もその中にいる。
+    #
+    # 🔴 **`run_start` の受け手から呼ばれたときは、自分に戻ってくる TERM を受け流す (#787)。**
+    # 受け流さないと受け手がまた走り、`exit` まで進まずに繰り返す（`exec` しない常駐で、3 秒に 1 万回を実測）。
+    # ⚠ `'IGNORE'` にしない。無視は `exec` した子へ引き継がれ、TERM で止まらない子ができる。
+    # ⚠ 受け手の外から呼ばれたときは何もしない（従来どおり、自分も TERM で終わる）。
     def stop
       @logger.info(daemon: app_name, version: package_class.version, message: 'stop')
+      trap('TERM') {nil} if @terminating
       Process.kill('TERM', 0)
     end
 
@@ -220,15 +227,13 @@ module Ginseng
       puts motd
       write_pid
       # ⚠ 自分の pid ファイルだけを消す (#532)。後継が書き直していたら触らない。
-      trap('TERM') do
-        remove_pid(Process.pid)
-        stop
-        exit
-      end
-      trap('INT') do
-        remove_pid(Process.pid)
-        stop
-        exit
+      ['TERM', 'INT'].each do |signal|
+        trap(signal) do
+          @terminating = true
+          remove_pid(Process.pid)
+          stop
+          exit
+        end
       end
       start(args)
     rescue StandardError => e
