@@ -190,11 +190,7 @@ module Ginseng
       daemon = FailingStub.new({application: 'GinsengDaemonTest', working_dir: @dir})
       FileUtils.rm_f(daemon.pid_file)
 
-      output = capture_stdout do
-        capture_stderr do
-          assert_raise(SystemExit) {daemon.send(:run_start)}
-        end
-      end
+      output = fail_to_start(daemon)
 
       assert_equal('start failed', daemon.logs.last.last[:reason])
       assert_equal('Errno::ENOENT', daemon.logs.last.last[:error])
@@ -220,13 +216,25 @@ module Ginseng
       daemon = FailingStub.new({application: 'GinsengDaemonTest', working_dir: @dir})
       FileUtils.rm_f(daemon.pid_file)
 
-      capture_stdout do
+      fail_to_start(daemon)
+
+      assert_false(File.exist?(daemon.pid_file))
+    end
+
+    # `run_start` をこのプロセスの中で呼び、起動に失敗したときの標準出力を返す。
+    #
+    # 🔴 **`run_start` が張る TERM / INT の受け手を元に戻す (#733)。** 残すと、以後のテストの途中で
+    # TERM が来てもスイートが止まらない。受け手の `stop` が自分のプロセスグループへ TERM を送り、
+    # それを受けてまた受け手が走る（実測で 8 秒に 13 万回。KILL するまで終わらなかった）。
+    def fail_to_start(daemon)
+      handlers = ['TERM', 'INT'].to_h {|signal| [signal, trap(signal, 'DEFAULT')]}
+      return capture_stdout do
         capture_stderr do
           assert_raise(SystemExit) {daemon.send(:run_start)}
         end
       end
-
-      assert_false(File.exist?(daemon.pid_file))
+    ensure
+      handlers&.each {|signal, handler| trap(signal, handler || 'DEFAULT')}
     end
 
     # 🔴 **`ESRCH` だけ logger を通っていなかった (#637)。**

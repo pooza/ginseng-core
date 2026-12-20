@@ -5,10 +5,16 @@ module Ginseng
     def setup
       @crypt = Crypt.new
       @config = Config.instance
+      @encoder = @config['/crypt/encoder']
       @config['/crypt/encoder'] = 'base64'
       @base64_encrypted = @crypt.encrypt('hogehoge')
       @config['/crypt/encoder'] = 'hex'
       @hex_encrypted = @crypt.encrypt('fugafuga')
+    end
+
+    # ⚠ `Config` はシングルトンなので戻す (#698)。戻さないと、後のテストが不正な `huga` のまま走る。
+    def teardown
+      @config['/crypt/encoder'] = @encoder
     end
 
     def test_base64
