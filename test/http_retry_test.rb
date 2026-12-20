@@ -494,6 +494,34 @@ module Ginseng
       end
     end
 
+    # 🔴🔴 **おかしな `Location` は、どの形でも `GatewayError` にする (#785)。** 行き先は相手が選ぶので、
+    # 包み漏れると、`GatewayError` だけを受ける利用側が処理ごと落ちる。
+    # ⚠ 追わず、撃ち直しもせず、行は 1 本。例外・`cause` の連鎖・行のどこにも行き先の中身を出さない。
+    def test_broken_location_is_wrapped
+      {
+        'mailto:SECRET' => ::URI::InvalidComponentError,
+        "https://b.example/\xFFSECRET" => ::URI::InvalidURIError,
+        "https://b.example/\xFFSECRET".b => ::URI::InvalidURIError,
+        'https://b.example/あSECRET' => ::URI::InvalidURIError,
+        'https:SECRET' => NilClass,
+        'HTTP:SECRET' => NilClass,
+      }.each do |location, cause|
+        label = location.b.inspect
+        stub = stub_request(:get, @url).to_return(status: 302, headers: {'Location' => location})
+        [{}, {host_validator: ->(_host) {true}}].each do |options|
+          WebMock.reset_executed_requests!
+          error = nil
+          logged = capture_log {error = assert_raise(GatewayError, label) {@http.get('/api', options)}}
+          lines = logged.map {|v| @http.instance_variable_get(:@logger).create_message(v).to_json}.join
+
+          assert_instance_of(cause, error.cause, label)
+          assert_requested(stub, times: 1)
+          assert_equal([:invalid_location], logged.filter_map {|v| v[:gave_up]}, label)
+          [error.message, error.cause&.message.to_s, lines].each {|text| assert_not_include(text, 'SECRET', label)}
+        end
+      end
+    end
+
     # 🔴🔴 **読めない要求先の URL も `GatewayError` に包む (#770)。** addressable 2.10.0 は
     # `create_uri`（`repeat` の外）で弾くので、素の `InvalidURIError` が抜けていた。
     # ⚠ 入口は 4 つ（`request` / `request_with_body` / `upload` / `mkcol`）。行も 1 本残し、
