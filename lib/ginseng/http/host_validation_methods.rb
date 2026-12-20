@@ -102,10 +102,12 @@ module Ginseng
       # しかも送れない行き先なのに、`UnsupportedURIScheme` を `retry_limit` 回撃ち直していた。
       # ⚠ 行には直前のホップの URL を残し、行き先はスキームだけにする（`uri_origin`）。
       # ⚠ 行に出すのは `log_uri`（2 段目以降はクエリを落とした形。→ `hop_log_uri`）。
-      # ⚠ `https:XYZ`（`//` の無い形）もここで止める (#785)。送れないのに再送し、行にも平文で出ていた。
+      # 🔴 **ホストの無い行き先も、ここで止める (#785)。** `https:XYZ` と `https:/XYZ` は送れないのに再送し、
+      # 行にも平文で出ていた。`http:///x` と `http://:8080/` は、空のホスト＝自分自身へつなぎに行っていた
+      # （validator には空文字列が渡るので、アドレスの字面だけを見る実装は通してしまう）。
       def redirect_uri(method, log_uri, uri, location)
         target = ::URI.join(uri.to_s, location)
-        followable = REDIRECT_SCHEMES.include?(target.scheme.to_s.downcase) && target.opaque.nil?
+        followable = REDIRECT_SCHEMES.include?(target.scheme.to_s.downcase) && target.host.present?
         return create_uri(target.to_s) if followable
         error = GatewayError.new("Unsupported redirect to '#{uri_origin(location.to_s)}'")
         log_retry_error(error, method, log_uri, Time.now, gave_up: :invalid_location)
