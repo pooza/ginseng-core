@@ -55,11 +55,6 @@ module Ginseng
     def teardown
       WebMock.reset!
       WebMock.allow_net_connect!
-      # 🔴🔴 **`Config#reload` は書いたキーを消さない**（`load` は `@raw` を見て
-      # merge するだけ）。⚠⚠ シングルトンなので、消さないと**他のテストの前提を
-      # 壊す** — 実測で `/slack/hooks` を書いたら `SlackTest#disable?` が false に
-      # なり、本物の Slack へ送ろうとして 2 件 error になった。
-      config_class.instance.delete(MASK_QUERY_KEY)
     end
 
     def image
@@ -565,14 +560,21 @@ module Ginseng
     # (#653・リリース前レビュー観点②)。** ⚠⚠ これが無いと、`Masking` と一覧を共有した
     # という主張そのものが未測定になる（`public :mask_query_params` の 1 行を消しても
     # 定数へフォールバックするので、既定の名前しか使わないテストでは差が出ない）。
+    #
+    # 🔴 **書いた設定は元の値へ戻す。消さない (#698)。** `Config` はシングルトンで、この一覧は
+    # `config/lib.yaml` にあるので、消すと後のテストから設定が無いように見える。
     def test_consumer_configured_query_names_are_honored
-      config_class.instance[MASK_QUERY_KEY] = ['my_private_ticket']
+      config = config_class.instance
+      original = config[MASK_QUERY_KEY]
+      config[MASK_QUERY_KEY] = ['my_private_ticket']
       stub_request(:get, @url).with(query: {'my_private_ticket' => 'secret'})
         .to_return(status: 302, headers: {'Location' => ELSEWHERE})
       stub_request(:get, ELSEWHERE).to_return(status: 200)
 
       assert_raise(GatewayError) {HTTP.new.guard_redirects!.get("#{@url}?my_private_ticket=secret")}
       assert_not_requested(:get, ELSEWHERE)
+    ensure
+      config[MASK_QUERY_KEY] = original if original
     end
 
     # ⚠⚠ **署名付き URL も「資格情報を運ぶ要求」に数えること (#690)。** `Masking` と一覧を
