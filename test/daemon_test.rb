@@ -230,6 +230,7 @@ module Ginseng
 
         assert_equal(1, output.scan('stopping').size, "#{signal}: #{output}")
         assert_equal(0, status.exitstatus, "#{signal}: #{status.inspect}")
+        assert_empty(Dir.glob(File.join(@dir, 'tmp/pids/*.pid')), "#{signal}: pid ファイルを残さないこと")
       end
     end
 
@@ -243,6 +244,7 @@ module Ginseng
 
     # `exec` しない常駐を別のプロセスグループで動かし、準備ができたらブロックを呼ぶ。
     # 出力（グループの全員が終わるまで読む）と終了状態を返す。⚠ 止まらなければ KILL して落とす。
+    # ⚠ `stop` の中で起こした子も TERM で終わること（受け手を `'IGNORE'` にすると、子が無視を引き継ぐ）。
     def run_in_process_daemon(launch)
       script = <<~RUBY
         require 'ginseng'
@@ -257,6 +259,9 @@ module Ginseng
           def stop
             STDOUT.syswrite("stopping\n")
             super
+            child = spawn('sleep', '60')
+            Process.kill('TERM', child)
+            Process.wait(child)
           end
         end
         daemon = InProcessDaemon.new({working_dir: ARGV.first})
@@ -286,8 +291,7 @@ module Ginseng
     # `run_start` をこのプロセスの中で呼び、起動に失敗したときの標準出力を返す。
     #
     # 🔴 **`run_start` が張る TERM / INT の受け手を元に戻す (#733)。** 残すと、以後のテストの途中で
-    # TERM が来てもスイートが止まらない。受け手の `stop` が自分のプロセスグループへ TERM を送り、
-    # それを受けてまた受け手が走る（実測で 8 秒に 13 万回。KILL するまで終わらなかった）。
+    # TERM が来てもスイートが止まらず、受け手の `exit` がそのテストの失敗として数えられる (#696)。
     def fail_to_start(daemon)
       handlers = ['TERM', 'INT'].to_h {|signal| [signal, trap(signal, 'DEFAULT')]}
       return capture_stdout do

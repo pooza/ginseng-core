@@ -63,7 +63,8 @@ module Ginseng
     # 🔴 **`run_start` の受け手から呼ばれたときは、自分に戻ってくる TERM を受け流す (#787)。**
     # 受け流さないと受け手がまた走り、`exit` まで進まずに繰り返す（`exec` しない常駐で、3 秒に 1 万回を実測）。
     # ⚠ `'IGNORE'` にしない。無視は `exec` した子へ引き継がれ、TERM で止まらない子ができる。
-    # ⚠ 受け手の外から呼ばれたときは何もしない（従来どおり、自分も TERM で終わる）。
+    # ⚠ 受け手の外から呼ばれたときは受け流さない。`run_start` の受け手があればそれが走り（`stop` は
+    # 2 度呼ばれる）、無ければ自分も TERM で終わる。
     def stop
       @logger.info(daemon: app_name, version: package_class.version, message: 'stop')
       trap('TERM') {nil} if @terminating
