@@ -221,6 +221,68 @@ module Ginseng
       assert_false(File.exist?(daemon.pid_file))
     end
 
+    # 🔴 **`exec` しない常駐も、TERM / INT の 1 回で終わること (#787)。** 既定の `stop` は自分の
+    # グループへ TERM を送るので、自分の受け手が繰り返し走り、KILL するまで終わらなかった。
+    # ⚠ グループの子にも TERM が届くこと（子が残ると、パイプが閉じずに締切で落ちる）。
+    def test_in_process_daemon_stops_on_a_signal
+      ['TERM', 'INT'].each do |signal|
+        output, status = run_in_process_daemon('daemon.send(:run_start)') {|pid| Process.kill(signal, pid)}
+
+        assert_equal(1, output.scan('stopping').size, "#{signal}: #{output}")
+        assert_equal(0, status.exitstatus, "#{signal}: #{status.inspect}")
+      end
+    end
+
+    # ⚠ 受け手の外から呼ばれた `stop` は、従来どおり自分も TERM で終わる。
+    def test_stop_outside_the_handler_terminates_itself
+      output, status = run_in_process_daemon('daemon.start') {|pid| Process.kill('USR1', pid)}
+
+      assert_equal(1, output.scan('stopping').size, output)
+      assert_equal(Signal.list['TERM'], status.termsig, status.inspect)
+    end
+
+    # `exec` しない常駐を別のプロセスグループで動かし、準備ができたらブロックを呼ぶ。
+    # 出力（グループの全員が終わるまで読む）と終了状態を返す。⚠ 止まらなければ KILL して落とす。
+    def run_in_process_daemon(launch)
+      script = <<~RUBY
+        require 'ginseng'
+        class InProcessDaemon < Ginseng::Daemon
+          def start(_args = [])
+            trap('USR1') {stop}
+            spawn('sleep', '60')
+            STDOUT.syswrite("ready\n")
+            sleep
+          end
+
+          def stop
+            STDOUT.syswrite("stopping\n")
+            super
+          end
+        end
+        daemon = InProcessDaemon.new({working_dir: ARGV.first})
+        #{launch}
+      RUBY
+      reader, writer = IO.pipe
+      pid = Process.spawn(RbConfig.ruby, '-rbundler/setup', '-I', File.join(Environment.dir, 'lib'),
+        '-e', script, @dir, out: writer, pgroup: true)
+      writer.close
+      Timeout.timeout(20) do
+        output = +''
+        output << reader.readline until output.end_with?("ready\n")
+        yield pid
+        output << reader.read
+        _, status = Process.wait2(pid)
+        pid = nil
+        return output, status
+      end
+    ensure
+      reader&.close
+      if pid
+        Process.kill('KILL', -pid)
+        Process.wait(pid)
+      end
+    end
+
     # `run_start` をこのプロセスの中で呼び、起動に失敗したときの標準出力を返す。
     #
     # 🔴 **`run_start` が張る TERM / INT の受け手を元に戻す (#733)。** 残すと、以後のテストの途中で
