@@ -830,5 +830,82 @@ module Ginseng
 
       assert_equal('ok', response.body)
     end
+
+    # ------------------------------------------------------------------
+    # #795: mkcol だけ host_validator を黙って捨てていた
+    # ------------------------------------------------------------------
+
+    # ⚠ 送らないことと、`get` と同じ例外・行になること。`PublicHost` のような拒否も同じ経路。
+    def test_mkcol_rejects_host
+      requested = WebMock.stub_request(:mkcol, 'https://internal.example/dir').to_return(status: 201)
+      logged = []
+      @http.instance_variable_get(:@logger).define_singleton_method(:error) {|v| logged.push(v)}
+      error = assert_raise(GatewayError) do
+        @http.mkcol('https://internal.example/dir', host_validator: public_hosts('a.example'))
+      end
+
+      assert_equal(:rejected_host, error.rejection)
+      assert_equal("Rejected host 'internal.example'", error.message)
+      assert_equal([[:MKCOL, :rejected_host]], logged.map {|v| v.values_at(:method, :gave_up)})
+      assert_not_requested(requested)
+    end
+
+    # ⚠ 通したら送ること。`uri:` を受ける validator にも、`get` と同じく URI を渡す。
+    def test_mkcol_allows_host
+      requested = WebMock.stub_request(:mkcol, 'https://a.example/dir').to_return(status: 201)
+      seen = []
+      validator = lambda do |host, uri:|
+        seen.push([host, uri.to_s])
+        next true
+      end
+
+      assert_equal('201', @http.mkcol('https://a.example/dir', host_validator: validator).code)
+      assert_equal([['a.example', 'https://a.example/dir']], seen)
+      assert_requested(requested, times: 1)
+    end
+
+    # 🔴 **validator が返した IP アドレスへつなぐこと。** 名前を引き直すと DNS リバインディングで
+    # 抜けられる。⚠ 本物のソケットで受ける（webmock は接続先を見ない）。`.invalid` は解決されない名前。
+    def test_mkcol_connects_to_pinned_address
+      WebMock.allow_net_connect!
+      server = TCPServer.new('127.0.0.1', 0)
+      thread = Thread.new do
+        socket = server.accept
+        lines = []
+        while (line = socket.gets&.chomp).present?
+          lines.push(line)
+        end
+        socket.write("HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        socket.close
+        next lines
+      end
+      url = "http://pin.invalid:#{server.addr[1]}/dir"
+      @http.retry_limit = 1
+
+      assert_equal('201', @http.mkcol(url, host_validator: ->(_host) {'127.0.0.1'}).code)
+
+      lines = thread.value
+
+      assert_equal('MKCOL /dir HTTP/1.1', lines.first)
+      assert_include(lines, "Host: pin.invalid:#{server.addr[1]}")
+    ensure
+      thread&.kill
+      server&.close
+    end
+
+    # ⚠ 宛先が IP リテラルなのは上と同じ理由 (#616)。
+    def test_mkcol_refuses_to_pin_through_env_proxy
+      saved = ENV.fetch('http_proxy', nil)
+      ENV['http_proxy'] = 'http://proxy.example:8080'
+      begin
+        assert_raise(PinningError) do
+          @http.mkcol('http://203.0.113.9/dir', host_validator: ->(_host) {'203.0.113.1'})
+        end
+      ensure
+        saved.nil? ? ENV.delete('http_proxy') : ENV['http_proxy'] = saved
+      end
+
+      assert_not_requested(:mkcol, 'http://203.0.113.9/dir')
+    end
   end
 end

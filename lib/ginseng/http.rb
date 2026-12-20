@@ -214,13 +214,15 @@ module Ginseng
       return request_with_body(:put, uri, options)
     end
 
+    # ⚠ options[:host_validator] は get と同じに効く (#795)。リダイレクトは追わないので、見るのは 1 回。
     def mkcol(uri, options = {})
       uri = parse_request_uri(:mkcol, uri)
-      require_sendable!(:mkcol, uri)
+      address = approve_hop(:mkcol, uri, uri, options[:host_validator])
       repeat(:mkcol, uri, start = Time.now, quiet: options[:quiet_statuses]) do
         net_uri = ::URI.parse(uri.normalize.to_s)
         http = Net::HTTP.new(net_uri.host, net_uri.port)
         http.use_ssl = net_uri.scheme == 'https'
+        PinnedAddressAdapter.pin_connection(http, address)
         request = Net::HTTP::Mkcol.new(net_uri.request_uri)
         create_headers(options[:headers]).each {|k, v| request[k] = v}
         response = http.request(request)

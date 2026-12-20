@@ -129,14 +129,7 @@ module Ginseng
         # ⚠ 行に出す URL（→ `hop_log_uri`）。要求は `uri` へ送る。⚠ これも HTTParty へは渡さない。
         # 呼ぶ側がホップごとに載せ直す。
         log_uri = options[:log_uri] || uri
-        # ⚠ 送れない URL は、ログのマスクが伏せられない形がある（`mailto:XYZ`）。拒否の行にも効かせる。
-        log_uri = uri_origin(uri.to_s) unless sendable?(uri)
-        # ⚠ **validator が無ければ検証も pinning もしない (#655)。** 既定の経路もここを
-        # 通るようになったが、ホストの判断は持ち込まない（追い方と資格情報の落とし方だけ揃える）。
-        address = validator ? validate_host!(method, uri, log_uri, validator) : nil
-        # ⚠ **validator のあとに見る (#792)。** 先に見ると、validator の拒否（`rejection`）で再送や通知を
-        # 分けている利用側で、ホストの無い URL の分類が変わる。
-        require_sendable!(method, uri)
+        address = approve_hop(method, uri, log_uri, validator)
         hop_options = PinnedAddressAdapter.pin(options.except(:quiet_statuses, :log_uri), address)
         return repeat(method, log_uri, start = Time.now, quiet:) do
           response = execute(method, uri, hop_options, max_bytes)
@@ -148,6 +141,20 @@ module Ginseng
           bad_response!(response) unless response.code < 400
           next response
         end
+      end
+
+      # 送ってよい先かを、送る前に見る。接続先を固定するなら、その IP アドレスを返す。
+      # ⚠ `request_hop` と `HTTP#mkcol` の両方が通る。
+      def approve_hop(method, uri, log_uri, validator)
+        # ⚠ 送れない URL は、ログのマスクが伏せられない形がある（`mailto:XYZ`）。拒否の行にも効かせる。
+        log_uri = uri_origin(uri.to_s) unless sendable?(uri)
+        # ⚠ **validator が無ければ検証も pinning もしない (#655)。** 既定の経路もここを
+        # 通るようになったが、ホストの判断は持ち込まない（追い方と資格情報の落とし方だけ揃える）。
+        address = validator ? validate_host!(method, uri, log_uri, validator) : nil
+        # ⚠ **validator のあとに見る (#792)。** 先に見ると、validator の拒否（`rejection`）で再送や通知を
+        # 分けている利用側で、ホストの無い URL の分類が変わる。
+        require_sendable!(method, uri)
+        return address
       end
 
       # 2 段目以降のホップの、ログに出す形。🔴🔴 **クエリとフラグメントを落とす (#717)。**

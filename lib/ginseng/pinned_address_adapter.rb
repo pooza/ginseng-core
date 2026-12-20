@@ -28,8 +28,14 @@ module Ginseng
     end
 
     def connection
-      http = super
-      address = options.dig(:connection_adapter_options, :pinned_address)
+      return self.class.pin_connection(
+        super,
+        options.dig(:connection_adapter_options, :pinned_address),
+      )
+    end
+
+    # `Net::HTTP` の接続先を address に固定する。HTTParty を通らない `HTTP#mkcol` も使う (#795)。
+    def self.pin_connection(http, address)
       return http if address.blank?
       # ⚠ **プロキシ経由では pinning が効かない。**Net::HTTP#connect は proxy? の
       # とき @ipaddr を見ずにプロキシへ繋ぎ、平文なら絶対 URI、HTTPS なら CONNECT で
