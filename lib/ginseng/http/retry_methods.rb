@@ -18,6 +18,7 @@ module Ginseng
       URI_ERRORS = [HTTParty::UnsupportedURIScheme, ::URI::Error, Addressable::URI::InvalidURIError].freeze
 
       # 送れるスキーム (#792)。⚠ `webcal` は HTTParty が受け付ける（カレンダーの購読に使われる）。
+      # ⚠ `mkcol` は HTTParty を通らないので、`webcal` は送れない。
       SENDABLE_SCHEMES = ['http', 'https', 'webcal'].freeze
 
       private
@@ -118,14 +119,16 @@ module Ginseng
       # `create_uri` は `repeat` の外なので、素の `InvalidURIError` が `GatewayError` に包まれず
       # 呼び出し側へ抜けていた。⚠ 2.9 系でも、ホストに空白を含む形はここで抜けていた。
       # ⚠ 包むのは `redirect_uri` と同じ形で、行も 1 本残す（URI の形は撃ち直しても変わらない）。
-      # ⚠ 行の `url:` はスキームまで（読めない URL はログのマスクが伏せられない。→ `uri_origin`）。
+      # ⚠ 行の `url:` はスキームとホストまで（読めない URL はログのマスクが伏せられない。→ `uri_origin`）。
       # ⚠⚠ **2.9 系の行とは揃わない。** 2.9 系で Addressable を通って stdlib の `URI.parse` で
       # 落ちる形（`https://[::1/a`）は、`repeat` の中で `retry_limit` 回撃ち直して行を
       # その本数出していた（最後が `gave_up: :retry_limit`）。ここは 1 本で `:not_retryable`。
       # ⚠ 不正な UTF-8 は、`create_uri` に渡すと素の `ArgumentError` になるので、先に見る (#792)。
+      # ⚠ URI オブジェクトは見ない。`to_s` は常に UTF-8 の印を付けて返すが、正規化すれば送れる
+      # （バイナリの `Location` を読んだ URI が、この形になる）。
       def parse_request_uri(method, uri)
         src = uri.to_s
-        unless src.valid_encoding?
+        unless uri.is_a?(URI) || src.valid_encoding?
           raise Addressable::URI::InvalidURIError, "Invalid byte sequence: '#{src}'"
         end
         return create_uri(uri)
@@ -137,14 +140,16 @@ module Ginseng
       #
       # 🔴 **ホストの無い URL（`http://:8080/`・`https:///x`）は、空のホスト＝自分自身へ送られる。**
       # ⚠ `mailto:XYZ` や `ftp://…` は送れないのに `retry_limit` 回撃ち直し、毎回の行の `url:` に中身が出ていた。
-      # ⚠ 型と文言は HTTParty が上げていたものに揃える。
+      # ⚠ スキームの側は、HTTParty が上げる型と文言に揃える。
+      # ⚠ `new` だけで渡さず、ここで投げる（バックトレースが無いと、行に `file` と `line` が残らない）。
       def require_sendable!(method, uri)
         return if sendable?(uri)
-        error = HTTParty::UnsupportedURIScheme.new("'#{uri}' Must be HTTP, HTTPS or Generic")
         if SENDABLE_SCHEMES.include?(uri.normalized_scheme)
-          error = Addressable::URI::InvalidURIError.new("Absolute URI missing host: '#{uri}'")
+          raise Addressable::URI::InvalidURIError, "Absolute URI missing host: '#{uri}'"
         end
-        refuse_request_uri!(method, uri, error)
+        raise HTTParty::UnsupportedURIScheme, "'#{uri}' Must be HTTP, HTTPS or Generic"
+      rescue *URI_ERRORS => e
+        refuse_request_uri!(method, uri, e)
       end
 
       def sendable?(uri)
@@ -154,7 +159,7 @@ module Ginseng
       # 撃ち直さずに、行を 1 本残して `GatewayError` で上げる。中身はスキームとホストまで。
       def refuse_request_uri!(method, uri, error)
         redacted = redact_uri_error(error)
-        log_retry_error(redacted, method, uri_origin(uri.to_s.b), Time.now,
+        log_retry_error(redacted, method, uri_origin(uri.to_s), Time.now,
           count: 1, gave_up: :not_retryable)
         raise_gateway_error(redacted, error)
       end
@@ -190,7 +195,9 @@ module Ginseng
       end
 
       # `scheme:` と、読めるホストだけを残す。⚠ userinfo とポート以外の後ろは全部落とす。
+      # ⚠ バイト列として読む（不正な UTF-8 だと、正規表現が素の `ArgumentError` を上げる。#792）。
       def uri_origin(src)
+        src = src.b
         scheme = src[/\A[a-z][a-z0-9+.-]*:/i]
         return Masking::FILTERED unless scheme
         host = src.delete_prefix(scheme)[%r{\A//([^/?#\\]*)}, 1]
