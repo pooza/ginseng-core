@@ -254,28 +254,24 @@ module Ginseng
       # （`/api/?access_token=…`・`//host/…`）はクエリの資格情報が平文で出ていた** —
       # 末尾スラッシュの補完などで、相手はこちらのクエリを付けたまま返してくる。
       # ⚠ fragment も落とす（マスクの対象外で、`#access_token=…` の形がある）。
-      # 🔴 **`scheme://` の形にならなければ、クエリも落とす**（Codex P1）。
-      # `myapp:/callback?code=…`（OAuth の callback）や `mailto:…?access_token=…` は
-      # `URI.join` を通るが、マスクが伏せるのは `scheme://` の形だけなので素通りする。
-      # ⚠ 絶対形にできないときも同じく、クエリと fragment を落とす。
+      # 🔴 **ホストのある形にならなければ、スキームだけ残す**（Codex P1 / #785）。
+      # `myapp:/callback?code=…`（OAuth の callback）や `mailto:…` は `URI.join` を通るが、マスクが
+      # 伏せるのは `scheme://` の形だけなので素通りする。⚠ 以前はクエリだけ落としていたので、
+      # `mailto:XYZ` の中身が残っていた。追う経路（`redirect_uri`）の文言と同じ `uri_origin` に揃える。
+      # ⚠ 絶対形にできないときも同じ（ホストが読めればホストまで残る）。
       # 🔴🔴 **`scheme://` の形でも、クエリは落とす (#717)。** 行き先は相手が選んだ URL で、伏せる
       # 一覧に無い名前の資格情報（`oauth_token` / `ticket` など）を運ぶ。追った先のホップの `url:` と
       # 同じ扱い（→ `HostValidationMethods#hop_log_uri`）。
       # ⚠ `mkcol` の応答（`Net::HTTPResponse`）は `headers` を持たない（`response_header`）。
       def redirect_target(response, base)
-        location = response_header(response, 'location').to_s.strip
+        location = response_header(response, 'location').to_s.b.strip
         return nil if location.empty?
         target = ::URI.join(base.to_s, location)
         target.fragment = nil
         target.query = nil
-        return target.to_s if target.to_s.match?(Masking::URL_PATTERN)
-        return strip_query(target.to_s)
+        return target.host.present? ? target.to_s : uri_origin(target.to_s)
       rescue StandardError
-        return strip_query(location)
-      end
-
-      def strip_query(value)
-        return value.to_s.sub(/[?#].*/m, '').presence
+        return uri_origin(location)
       end
     end
   end

@@ -192,21 +192,30 @@ module Ginseng
       assert_not_include(Ginseng::Logger.new.create_message(logged.first).to_s, 'TOKEN')
     end
 
-    # 🔴 **`scheme://` の形にならない `Location` はクエリを落とす**（Codex P1）。マスクは
+    # 🔴 **ホストの無い `Location` はスキームだけ残す**（Codex P1 / #785）。マスクは
     # `scheme://` の形しか伏せないので、OAuth の callback（`myapp:/callback?code=…`）や
-    # `mailto:` のクエリが素通りしていた。
-    def test_refused_line_strips_query_of_opaque_location
-      ['myapp:/callback?code=SECRET', 'myapp:callback?code=SECRET',
-        'mailto:user@example.com?access_token=SECRET'].each do |location|
+    # `mailto:` の中身が素通りしていた。読めない形も同じ。
+    def test_refused_line_hides_location_without_host
+      {
+        'myapp:/callback?code=SECRET' => 'myapp:[FILTERED]',
+        'mailto:user@example.com?access_token=SECRET' => 'mailto:[FILTERED]',
+        'mailto:SECRET' => 'mailto:[FILTERED]',
+        'https:SECRET' => 'https:[FILTERED]',
+        'https:/SECRET' => 'https:[FILTERED]',
+        'https:///SECRET' => 'https:[FILTERED]',
+        'https://b.example:SECRET/' => 'https:[FILTERED]',
+        "https://b.example/\xFFSECRET" => 'https://b.example[FILTERED]',
+        'myapp://host/callback?code=SECRET' => 'myapp://host/callback',
+      }.each do |location, expected|
+        label = location.b.inspect
         WebMock.reset!
         stub_request(:get, "#{@url}?access_token=TOKEN").to_return(status: 302, headers: {'Location' => location})
 
-        logged = capture_error_log {assert_raise(GatewayError) {@http.get('/api?access_token=TOKEN')}}
+        logged = capture_error_log {assert_raise(GatewayError, label) {@http.get('/api?access_token=TOKEN')}}
 
-        assert_equal('redirect refused', logged.first[:error])
-
-        assert_not_include(Ginseng::Logger.new.create_message(logged.first).to_s, 'SECRET', location)
-        assert_equal(location.sub(/\?.*/, ''), logged.first[:location])
+        assert_equal('redirect refused', logged.first[:error], label)
+        assert_not_include(Ginseng::Logger.new.create_message(logged.first).to_s, 'SECRET', label)
+        assert_equal(expected, logged.first[:location], label)
       end
     end
 

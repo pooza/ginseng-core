@@ -494,7 +494,7 @@ module Ginseng
       end
     end
 
-    # 🔴🔴 **おかしな `Location` は、どの形でも `GatewayError` にする (#785)。** 行き先は相手が選ぶので、
+    # 🔴🔴 **追えない `Location` は `GatewayError` にする (#785)。** 行き先は相手が選ぶので、
     # 包み漏れると、`GatewayError` だけを受ける利用側が処理ごと落ちる。
     # ⚠ 追わず、撃ち直しもせず、行は 1 本。例外・`cause` の連鎖・行のどこにも行き先の中身を出さない。
     def test_broken_location_is_wrapped
@@ -504,6 +504,10 @@ module Ginseng
         "https://b.example/\xFFSECRET".b => ::URI::InvalidURIError,
         'https://b.example/あSECRET' => ::URI::InvalidURIError,
         'https:SECRET' => NilClass,
+        'https:/SECRET' => NilClass,
+        'https:///SECRET' => NilClass,
+        'http://:8080/SECRET' => NilClass,
+        'http://?SECRET' => NilClass,
         'HTTP:SECRET' => NilClass,
       }.each do |location, cause|
         label = location.b.inspect
