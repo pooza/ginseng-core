@@ -216,6 +216,7 @@ module Ginseng
 
     def mkcol(uri, options = {})
       uri = parse_request_uri(:mkcol, uri)
+      require_sendable!(:mkcol, uri)
       repeat(:mkcol, uri, start = Time.now, quiet: options[:quiet_statuses]) do
         net_uri = ::URI.parse(uri.normalize.to_s)
         http = Net::HTTP.new(net_uri.host, net_uri.port)

@@ -17,6 +17,9 @@ module Ginseng
       # `InvalidComponentError` が、包まれず、伏せられもせずに抜けていた。
       URI_ERRORS = [HTTParty::UnsupportedURIScheme, ::URI::Error, Addressable::URI::InvalidURIError].freeze
 
+      # 送れるスキーム (#792)。⚠ `webcal` は HTTParty が受け付ける（カレンダーの購読に使われる）。
+      SENDABLE_SCHEMES = ['http', 'https', 'webcal'].freeze
+
       private
 
       def repeat(method, uri, start, quiet: nil)
@@ -119,13 +122,41 @@ module Ginseng
       # ⚠⚠ **2.9 系の行とは揃わない。** 2.9 系で Addressable を通って stdlib の `URI.parse` で
       # 落ちる形（`https://[::1/a`）は、`repeat` の中で `retry_limit` 回撃ち直して行を
       # その本数出していた（最後が `gave_up: :retry_limit`）。ここは 1 本で `:not_retryable`。
+      # ⚠ 不正な UTF-8 は、`create_uri` に渡すと素の `ArgumentError` になるので、先に見る (#792)。
       def parse_request_uri(method, uri)
+        src = uri.to_s
+        unless src.valid_encoding?
+          raise Addressable::URI::InvalidURIError, "Invalid byte sequence: '#{src}'"
+        end
         return create_uri(uri)
       rescue *URI_ERRORS => e
-        redacted = redact_uri_error(e)
-        log_retry_error(redacted, method, uri_origin(uri.to_s), Time.now,
+        refuse_request_uri!(method, uri, e)
+      end
+
+      # 送れない URL を、送る前に止める (#792)。
+      #
+      # 🔴 **ホストの無い URL（`http://:8080/`・`https:///x`）は、空のホスト＝自分自身へ送られる。**
+      # ⚠ `mailto:XYZ` や `ftp://…` は送れないのに `retry_limit` 回撃ち直し、毎回の行の `url:` に中身が出ていた。
+      # ⚠ 型と文言は HTTParty が上げていたものに揃える。
+      def require_sendable!(method, uri)
+        return if sendable?(uri)
+        error = HTTParty::UnsupportedURIScheme.new("'#{uri}' Must be HTTP, HTTPS or Generic")
+        if SENDABLE_SCHEMES.include?(uri.normalized_scheme)
+          error = Addressable::URI::InvalidURIError.new("Absolute URI missing host: '#{uri}'")
+        end
+        refuse_request_uri!(method, uri, error)
+      end
+
+      def sendable?(uri)
+        return SENDABLE_SCHEMES.include?(uri.normalized_scheme) && uri.host.present?
+      end
+
+      # 撃ち直さずに、行を 1 本残して `GatewayError` で上げる。中身はスキームとホストまで。
+      def refuse_request_uri!(method, uri, error)
+        redacted = redact_uri_error(error)
+        log_retry_error(redacted, method, uri_origin(uri.to_s.b), Time.now,
           count: 1, gave_up: :not_retryable)
-        raise_gateway_error(redacted, e)
+        raise_gateway_error(redacted, error)
       end
 
       # ⚠⚠ **URI の例外は、メッセージに URL を丸ごと載せる (#703)。** HTTParty の
