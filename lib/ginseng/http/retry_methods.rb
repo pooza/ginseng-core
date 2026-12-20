@@ -13,7 +13,9 @@ module Ginseng
     # サブクラスの定義が勝ち、`super` も従来どおり効く。**
     module RetryMethods
       # URL をメッセージに載せる例外 (#703)。⚠ `::URI` と書く（素の `URI` は `Ginseng::URI`）。
-      URI_ERRORS = [HTTParty::UnsupportedURIScheme, ::URI::InvalidURIError, Addressable::URI::InvalidURIError].freeze
+      # 🔴 **`::URI::Error` ごと見る (#785)。** `InvalidURIError` だけだったので、`mailto:XYZ` で上がる
+      # `InvalidComponentError` が、包まれず、伏せられもせずに抜けていた。
+      URI_ERRORS = [HTTParty::UnsupportedURIScheme, ::URI::Error, Addressable::URI::InvalidURIError].freeze
 
       private
 

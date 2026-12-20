@@ -102,9 +102,11 @@ module Ginseng
       # しかも送れない行き先なのに、`UnsupportedURIScheme` を `retry_limit` 回撃ち直していた。
       # ⚠ 行には直前のホップの URL を残し、行き先はスキームだけにする（`uri_origin`）。
       # ⚠ 行に出すのは `log_uri`（2 段目以降はクエリを落とした形。→ `hop_log_uri`）。
+      # ⚠ `https:XYZ`（`//` の無い形）もここで止める (#785)。送れないのに再送し、行にも平文で出ていた。
       def redirect_uri(method, log_uri, uri, location)
         target = ::URI.join(uri.to_s, location)
-        return create_uri(target.to_s) if REDIRECT_SCHEMES.include?(target.scheme.to_s.downcase)
+        followable = REDIRECT_SCHEMES.include?(target.scheme.to_s.downcase) && target.opaque.nil?
+        return create_uri(target.to_s) if followable
         error = GatewayError.new("Unsupported redirect to '#{uri_origin(location.to_s)}'")
         log_retry_error(error, method, log_uri, Time.now, gave_up: :invalid_location)
         raise error
@@ -231,7 +233,10 @@ module Ginseng
         # なら 200 と本文、validator 無しなら 304 と空）。
         return nil if response.code == NOT_MODIFIED
         return nil unless response.code.between?(300, 399)
-        location = response.headers['location']
+        # ⚠ **バイト列として読む (#785)。** 本物の通信ではバイナリで届き、非 ASCII は `redirect_uri` で
+        # `InvalidURIError` になる。UTF-8 の印が付いた不正なバイト列（モックなど）だけは、下の
+        # `present?` が素の `ArgumentError` を上げて抜けていた。
+        location = response.headers['location']&.b
         return nil unless location.present?
         return location
       end
