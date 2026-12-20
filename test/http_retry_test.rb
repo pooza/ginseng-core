@@ -577,12 +577,15 @@ module Ginseng
         'http://:8080/SECRET' => [invalid, 'http:[FILTERED]'],
         "https://b.example/\xFFSECRET" => [invalid, 'https://b.example[FILTERED]'],
         "/\xFFSECRET" => [invalid, '[FILTERED]'],
+        "ftp://h.example/\xFFSECRET".b => [unsupported, 'ftp://h.example[FILTERED]'],
+        "http:///\xFFSECRET".b => [invalid, 'http:[FILTERED]'],
       }.to_a.product(request_calls.to_a).each do |(url, (cause, shown)), (name, call)|
         label = "#{name} #{url.b.inspect}"
         error = nil
         logged = capture_log {error = assert_raise(GatewayError, label) {call.call(url)}}
         line = logged.map {|v| @http.instance_variable_get(:@logger).create_message(v).to_json}.join
 
+        assert_include(line, 'retry_methods.rb', label)
         assert_instance_of(cause, error.cause, label)
         assert_include(error.message, shown, label)
         assert_equal([[1, :not_retryable, shown]], logged.map {|v| v.values_at(:count, :gave_up, :url)}, label)
@@ -597,7 +600,7 @@ module Ginseng
     def test_host_validator_comes_before_the_sendable_check
       anything = stub_request(:any, /.*/)
       cases = {false => :rejected_host, true => nil}
-      ['http://:8080/SECRET', 'mailto:SECRET'].each do |url|
+      ['http://:8080/SECRET', 'mailto:SECRET', "ftp://h.example/\xFFSECRET".b].each do |url|
         cases.each do |allowed, rejection|
           error = nil
           logged = capture_log do
@@ -621,6 +624,17 @@ module Ginseng
       urls.each {|url| assert_equal(200, @http.get(url).code, url)}
 
       assert_requested(anything, times: urls.size)
+    end
+
+    # ⚠ **不正なバイト列を持つ URI オブジェクトも送れること (#792)。** リダイレクト先（バイナリの
+    # `Location`）を URI にして渡す利用側がある。文字列のバイナリと同じく、エンコードして送る。
+    def test_binary_request_uri_is_sent
+      sent = stub_request(:get, 'https://h.example/%FF').to_return(status: 200, body: 'ok')
+      url = "https://h.example/\xFF".b
+
+      [url, URI.parse(url)].each {|uri| assert_equal(200, @http.get(uri).code)}
+
+      assert_requested(sent, times: 2)
     end
 
     # ⚠ **`host_validator` を渡した経路も `repeat` を通る**ので、同じく縮める。
