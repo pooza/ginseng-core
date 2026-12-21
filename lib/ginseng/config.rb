@@ -185,6 +185,17 @@ module Ginseng
       return @schema
     end
 
+    # 🔴 JSON には型の名前だけを出す (#806)。設定は資格情報を持つので、`@config` を抱えたオブジェクトを
+    # ログに渡すと丸ごと出ていた。⚠ 中身が要るなら `to_h` を使う。
+    # ⚠ `JSON.generate(config)` は `to_json` を通らず、中身を出す。
+    def as_json(_options = nil)
+      return self.class.to_s
+    end
+
+    def to_json(*)
+      return as_json.to_json(*)
+    end
+
     def pretty_print(pp)
       return pp.pp(self.class)
     end

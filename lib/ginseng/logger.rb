@@ -290,6 +290,8 @@ module Ginseng
       def scrub(value, path = {}.compare_by_identity)
         case value
         in Hash
+          # ⚠ 設定は素の Hash に写さない。型が消えて、`mask` が設定だと分からなくなる (#806)。
+          return value if value.is_a?(Config)
           return descend(value, path) {value.to_h {|k, v| [scrub(k, path), scrub(v, path)]}}
         in Array
           return descend(value, path) {value.map {|v| scrub(v, path)}}
