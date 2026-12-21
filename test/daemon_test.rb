@@ -887,6 +887,62 @@ module Ginseng
       end
     end
 
+    # 🔴🔴 **返らない `ps` を待ち続けない (#699)。** 「分からない」へ倒し、`ps` も残さない。
+    # ⚠ 出力を閉じてから居座る形も見る（出力を読み終えたあとの待ちにも締切が要る）。
+    def test_identity_gives_up_on_a_hanging_ps
+      ['exec sleep 60', 'exec >&-; exec sleep 60'].each do |body|
+        with_fake_ps(body) do |dir|
+          daemon = identified(/exp_daemon/, nil)
+          daemon.define_singleton_method(:ps_timeout) {0.5}
+          File.write(daemon.pid_file, Process.pid.to_s)
+          started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+          assert_equal(:alive, daemon.alive_state_of(Process.pid), body)
+          assert_operator(Process.clock_gettime(Process::CLOCK_MONOTONIC) - started, :<, 5, body)
+          severity, message = daemon.logs.last
+
+          assert_equal([:error, 'process identity unavailable', Process.pid],
+            [severity, message[:message], message[:pid]], body)
+          assert_kind_of(Timeout::Error, message[:error], body)
+          pids = File.readlines(File.join(dir, 'pids')).map(&:to_i)
+
+          # ⚠ 1 回で諦める（読み直すと、その回数だけ待つ）。
+          assert_equal(1, pids.size, body)
+          assert_true(gone?(pids.first), body)
+
+          capture_stderr {assert_raise(SystemExit) {daemon.send(:run_stop)}}
+
+          assert_empty(daemon.signals, body)
+          assert_equal(Process.pid, daemon.pid, body)
+        end
+      end
+    end
+
+    # ⚠ 締切の内なら、遅い `ps` の答えも使う。
+    def test_identity_waits_for_a_slow_ps
+      with_fake_ps('sleep 0.3; echo "ruby bin/exp_daemon.rb start"') do
+        daemon = identified(/exp_daemon\.rb start/, nil)
+
+        assert_equal(:match, daemon.send(:identity_state, Process.pid))
+        assert_empty(daemon.logs)
+        assert_equal(5, daemon.send(:ps_timeout))
+      end
+    end
+
+    # 🔴 **`ps` の失敗を黙って通さない (#699)。** ⚠ 居ない番号の非 0 は失敗に数えない。
+    def test_identity_reports_a_failing_ps
+      {'exit 3' => 'ps failed (exit 3)', 'kill -KILL $$' => 'ps failed (signal 9)'}.each do |body, expected|
+        with_fake_ps(body) do
+          daemon = identified(/exp_daemon/, nil)
+
+          assert_equal(:alive, daemon.alive_state_of(Process.pid), body)
+          assert_equal([[:error, expected]],
+            daemon.logs.map {|severity, message| [severity, message[:error].message]}, body)
+          assert_empty(daemon.send(:process_command_line, (2**22) + 12_345), body)
+        end
+      end
+    end
+
     # 🔴 **宣言だけで `start` と `stop` の両方に効く (#676 / #673)。**
     def test_process_pattern_reaches_start_and_stop
       daemon = identified(/exp_daemon\.rb start/, 'puma 7.0 (tcp://0.0.0.0:3000) [mastodon]')
@@ -2242,6 +2298,29 @@ module Ginseng
       return $stdout.string
     ensure
       $stdout = original
+    end
+
+    # `PATH` の先頭に偽の `ps` を置く (#699)。起動された番号を `pids` に残す。
+    def with_fake_ps(body)
+      path = ENV.fetch('PATH', nil)
+      Dir.mktmpdir do |dir|
+        script = File.join(dir, 'ps')
+        File.write(script, "#!/bin/sh\necho $$ >> '#{dir}/pids'\n#{body}\n")
+        File.chmod(0o755, script)
+        ENV['PATH'] = "#{dir}:#{path}"
+        yield dir
+      end
+    ensure
+      ENV['PATH'] = path
+    end
+
+    # ⚠ KILL の回収は別スレッドなので、少し待つ。
+    def gone?(pid)
+      100.times do
+        return true if Process.alive_state(pid) == :dead
+        sleep 0.02
+      end
+      return false
     end
 
     # `process_pattern` を宣言し、`ps` の答えを差し替えた常駐 (#676)。
