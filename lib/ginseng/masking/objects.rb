@@ -101,6 +101,10 @@ module Ginseng
 
       # `to_json` / `as_json` を自分で持つか。⚠ 特異メソッドや `extend` で足したものも含む。
       def own_json?(arg, name)
+        return own_method?(arg, name)
+      end
+
+      def own_method?(arg, name)
         file = method_of(arg, name).source_location&.first
         return !PROVIDED_JSON_FILES.include?(file) if file
         # ⚠ `method_missing` で答えている型。素の `Delegator` もここへ来る（包んでいる値へ渡すだけ）。
@@ -171,6 +175,7 @@ module Ginseng
         in Hash | Array | Struct | Data | Set | Numeric | true | false
           return false
         else
+          return empty_value?(value.__getobj__) if delegator?(value) && !own_method?(value, :to_s)
           return value.to_s.empty?
         end
       end

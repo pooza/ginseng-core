@@ -1990,6 +1990,23 @@ module Ginseng
       assert_equal('[UNMASKABLE BasicObject]', @logger.mask(BasicObject.new))
     end
 
+    # 🔴 自分自身を含む大きな Hash・配列で、ログの出口を止めない。直す前は 5,000 キーで 17 秒掛かった。
+    # ⚠ 時間は機械によるので、中を何回見たかで確かめる。
+    def test_create_entry_reads_circular_containers_once
+      ['x', "\xE3\x81".dup.force_encoding(Encoding::UTF_8)].each do |text|
+        count = 0
+        counter = Class.new(Array) {define_method(:any?) {|&block| (count += 1) && super(&block)}}
+        counter.class_eval {define_method(:map) {|&block| (count += 1) && super(&block)}}
+        array = counter.new([text])
+        hash = {list: array}
+        array.unshift(hash)
+        entry = JSON.parse(@logger.create_entry(hash))
+
+        assert_equal([true, 'Hash', ['list']], entry.values_at('_mask_error', 'class', 'keys'))
+        assert_operator(count, :<=, 5)
+      end
+    end
+
     # 失敗の行に、組み立てられない URI のキーがあっても、行を残す。
     def test_create_entry_survives_unassemblable_uri_keys
       uri = Ginseng::URI.new
@@ -2121,12 +2138,14 @@ module Ginseng
     def test_create_entry_keeps_shallow_values_shared_with_deep_ones
       type = Struct.new(:next)
       leaf = type.new('visible')
-      chain = 300.times.each_with_object([leaf]) {|_, nodes| nodes.push(type.new(nodes.last))}
+      chain = 260.times.each_with_object([leaf]) {|_, nodes| nodes.push(type.new(nodes.last))}
       [[chain.last, leaf], [leaf, chain.last], chain, chain.reverse].each do |src|
         entry = JSON.parse(@logger.create_entry(x: src))['x']
 
         assert_equal({'next' => 'visible'}, entry[src.index {|v| v.equal?(leaf)}])
         assert_match(/\A\[UNMASKABLE /, entry[src.index {|v| v.equal?(chain.last)}])
+        # ⚠ 出ないのは、単独でも深すぎる値だけ（外側の Hash と配列で 2 段）。
+        assert_operator(entry.grep(String).size, :<=, 13)
       end
     end
 
@@ -2161,15 +2180,51 @@ module Ginseng
     end
 
     # 🔴 失敗に時間が掛かる値が並んでも、個数に比例して止まらない。
-    def test_mask_gives_up_after_many_failures
-      count = 0
-      objects = Array.new(300) {Class.new {define_method(:as_json) {|*| raise "x#{count += 1}"}}.new}
-      result = @logger.mask([*objects, Struct.new(:a).new(1)])
+    def test_mask_gives_up_after_wasting_too_much
+      good = Struct.new(:a).new(1)
+      # 毎回新しい値を返す型・スタックが尽きる型は、10 個ほどで打ち切る。
+      [proc {[dup]}, proc {raise SystemStackError}].each do |body|
+        count = 0
+        type = Class.new {define_method(:as_json) {|*| (count += 1) && instance_exec(&body)}}
+        result = @logger.mask([*Array.new(300) {type.new}, good])
 
-      assert_equal(100, count)
-      assert_equal(301, result.grep(/\A\[UNMASKABLE /).size)
-      # ⚠ 1 つ出せる値があれば続ける。失敗の数だけを数える。
-      assert_equal({a: 1}, @logger.mask([*objects.first(99), *Array.new(200) {Struct.new(:a).new(1)}]).last)
+        assert_operator(count, :<=, 9000)
+        assert_equal(301, result.grep(/\A\[UNMASKABLE /).size)
+      end
+      # ⚠ 軽い失敗がいくつ並んでも、出せる値は出す。
+      light = Array.new(1000) {Class.new {def as_json(*) = raise('x')}.new}
+
+      assert_equal({a: 1}, @logger.mask([*light, good]).last)
+    end
+
+    # ⚠ 委譲型が空かどうかを見るとき、包んでいる中身の全体を文字列にしない。
+    def test_mask_does_not_stringify_delegated_values
+      array = Class.new(Array) {def to_s = raise('to_s')}.new([1])
+
+      assert_equal({x: [1]}, @logger.mask(x: SimpleDelegator.new(array)))
+      assert_equal({}, @logger.mask(x: SimpleDelegator.new(''), y: Class.new(SimpleDelegator) {def to_s = ''}.new([1])))
+    end
+
+    # `==` が真でも別の値なら、失敗も循環も別に数える。
+    def test_mask_tells_equal_objects_apart
+      type = Struct.new(:body) do
+        def as_json(*) = body.is_a?(Exception) ? raise(body) : {body:}
+        def ==(_other) = true
+        def eql?(_other) = true
+        def hash = 0
+      end
+
+      assert_equal({body: 1}, @logger.mask([type.new(StandardError.new), type.new(1)]).last)
+      assert_equal({body: {body: 1}}, @logger.mask(type.new(type.new(1))))
+    end
+
+    # ⚠ 毎回新しいオブジェクトを返す型は、スタックが尽きる前に止める。
+    def test_mask_stops_endless_expansion_early
+      count = 0
+      type = Class.new {define_method(:as_json) {|*| (count += 1) && dup}}
+
+      assert_match(/\A\[UNMASKABLE /, @logger.mask(type.new))
+      assert_operator(count, :<=, 1000)
     end
 
     # 循環した Hash・配列も、1 周で見つける（スタックが尽きるまで辿らない）。

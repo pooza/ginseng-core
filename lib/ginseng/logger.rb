@@ -242,21 +242,28 @@ module Ginseng
 
       # JSON にできないバイト列を含むか。⚠ **判定だけで複製を作らない**
       # （毎行通るので、壊れていない側にコストを乗せない）。
-      def broken?(value)
+      # 🔴 **同じ Hash・配列は 1 度だけ見る。** 自分自身を含む Hash で、スタックが尽きるまで全部のキーを
+      # 見直し続け、5,000 キーで 17 秒止まっていた。循環そのものは `Masking#mask` が見つけて止める。
+      def broken?(value, seen = {}.compare_by_identity)
         case value
-        in Hash
-          return value.any? {|k, v| broken?(k) || broken?(v)}
-        in Array
-          return value.any? {|v| broken?(v)}
+        in Hash | Array
+          return false if seen.key?(value)
+          seen[value] = true
+          return broken_container?(value, seen)
         in String
-          return true unless value.valid_encoding?
           # ⚠ ASCII-8BIT は「妥当」だが、非 ASCII を含むと JSON にできない。
+          return true unless value.valid_encoding?
           return value.encoding == Encoding::BINARY && !value.ascii_only?
         in ::Addressable::URI | ::URI::Generic
           return broken_uri?(value)
         else
           return false
         end
+      end
+
+      def broken_container?(value, seen)
+        return value.any? {|v| broken?(v, seen)} unless value.is_a?(Hash)
+        return value.any? {|k, v| broken?(k, seen) || broken?(v, seen)}
       end
 
       # 🔴 **URI の `to_s` は例外を上げうる (#800)。** 組み立てられない形（スキームが無く、パスの先頭に
@@ -273,22 +280,27 @@ module Ginseng
       #
       # ⚠ **UTF-8 以外の妥当な文字列は壊さないこと。**Shift_JIS のような正しい
       # 文字列まで `?` にすると、読めたはずのログが読めなくなる。
-      def scrub(value)
+      # ⚠ 自分自身を含む Hash・配列は、1 周で例外にする（`create_entry` の最後の網が受ける）。
+      def scrub(value, walk = Walk.new)
         case value
         in Hash
-          return value.to_h {|k, v| [scrub(k), scrub(v)]}
+          return walk.container(value) {value.to_h {|k, v| [scrub(k, walk), scrub(v, walk)]}}
         in Array
-          return value.map {|v| scrub(v)}
+          return walk.container(value) {value.map {|v| scrub(v, walk)}}
         in Symbol
           return scrub(value.to_s).to_sym
         in String
-          return value.scrub('?') if value.encoding == Encoding::UTF_8
-          return value.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: '?')
+          return scrub_string(value)
         else
           return value
         end
       rescue EncodingError
         return value.to_s.dup.force_encoding(Encoding::UTF_8).scrub('?')
+      end
+
+      def scrub_string(value)
+        return value.scrub('?') if value.encoding == Encoding::UTF_8
+        return value.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: '?')
       end
     end
   end

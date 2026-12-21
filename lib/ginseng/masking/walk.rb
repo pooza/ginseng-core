@@ -19,11 +19,13 @@ module Ginseng
 
       # 辿っている途中の値の数の上限。⚠ `as_json` が毎回新しいオブジェクトを返す型は、入れ子が深くならない。
       # スタックが尽きても受けるが、1 つに時間が掛かる。
-      MAX_ACTIVE = MAX_DEPTH * 2
+      # ⚠ 入れ子 1 段で、オブジェクトと展開した Hash の 2 つを数える。`MAX_DEPTH` より先に効かせない。
+      MAX_ACTIVE = MAX_DEPTH * 3
 
-      # いちばん外のオブジェクトの失敗を、いくつまで試すか。⚠ 1 つの失敗に時間が掛かる値（互いに `to_json` で
-      # 相手を含む型など）が並ぶと、個数に比例してログの出口で止まる。超えたら、残りは試さずに印にする。
-      MAX_FAILURES = 100
+      # 失敗に終わった展開で、辿ってよい値の数の合計。⚠ 失敗に時間が掛かる値が並ぶと、個数に比例してログの
+      # 出口で止まる。超えたら、残りのオブジェクトは試さずに印にする。
+      # ⚠ 失敗の個数では数えない。軽い失敗が並んだだけで、出せる値まで消える。
+      MAX_WASTED = MAX_DEPTH * 30
 
       def initialize(max_depth: MAX_DEPTH)
         @max_depth = max_depth
@@ -34,7 +36,8 @@ module Ginseng
         @inside = 0
         @depth = 0
         @deepest = 0
-        @failures = 0
+        @visits = 0
+        @wasted = 0
       end
 
       # いまオブジェクトの中を辿っているか。
@@ -46,11 +49,8 @@ module Ginseng
       def object(value, &block)
         records = inside? ? @inner : @outer
         return visit(value, records) {enter(&block)} if inside? || records[:results].key?(value)
-        raise Error if @failures >= MAX_FAILURES
-        @failures += 1
-        result = visit(value, records) {enter(&block)}
-        @failures -= 1
-        return result
+        raise Error if @wasted >= MAX_WASTED
+        return count_wasted {visit(value, records) {enter(&block)}}
       end
 
       # Hash・配列を 1 つ辿る。⚠ オブジェクトの外では、深さで止めず、結果も使い回さない（従来どおり）。
@@ -65,6 +65,18 @@ module Ginseng
       # `results` は、辿り終えた値 => [結果, 結果の中の深さ]。
       def new_records
         return {failed: {}.compare_by_identity, results: {}.compare_by_identity}
+      end
+
+      # ⚠ スタックが尽きた失敗は、辿った数に表れない（`to_json` の中で起きる）ので、上限まで辿ったとみなす。
+      def count_wasted
+        visits = @visits
+        return yield
+      rescue SystemStackError
+        @wasted += MAX_ACTIVE
+        raise
+      rescue StandardError, NotImplementedError
+        @wasted += @visits - visits
+        raise
       end
 
       def enter
@@ -95,7 +107,9 @@ module Ginseng
       end
 
       def activate(value)
-        raise Error if @active.key?(value) || @active.size >= MAX_ACTIVE
+        raise Error if @active.key?(value)
+        raise DepthError if @active.size >= MAX_ACTIVE
+        @visits += 1
         @active[value] = true
         begin
           return yield
