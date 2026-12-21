@@ -1798,7 +1798,157 @@ module Ginseng
       end
     end
 
+    # Hash・配列・文字列・URI 以外の値も伏せる (#800)。オブジェクトのまま JSON にすると中身が平文で出る。
+    def test_create_entry_masks_other_objects
+      url = 'https://u:PASSX@h.example/a?token=SECRETX'
+      uri = Ginseng::URI.parse(url)
+      struct = Struct.new(:url)
+      objects = [
+        Set[url], Set[uri], struct.new(uri), Data.define(:url).new(url), [struct.new(uri)].each,
+        url.to_sym, Pathname(url), RuntimeError.new(url), SimpleDelegator.new(struct.new(uri)),
+        custom_object(uri), (url..url)
+      ]
+      objects.each do |object|
+        [object, {x: object}, [object], {x: Set[object]}].each do |src|
+          entry = @logger.create_entry(src)
+
+          assert_not_include(entry, 'PASSX', object.class)
+          assert_not_include(entry, 'SECRETX', object.class)
+          assert_include(entry, 'h.example', object.class)
+        end
+      end
+    end
+
+    # 入れ子の URI は、属性に分かれる前に URL として伏せる（パスの資格情報はキー名では分からない）。
+    def test_create_entry_masks_uri_paths_in_objects
+      uri = Ginseng::URI.parse('https://hooks.slack.com/services/T0/B0/SECRETX')
+      objects = [Set[uri], Struct.new(:url).new(uri), custom_object(uri), SimpleDelegator.new([uri])]
+      objects.each do |object|
+        entry = @logger.create_entry(x: object)
+
+        assert_not_include(entry, 'SECRETX', object.class)
+        assert_include(entry, 'hooks.slack.com', object.class)
+      end
+    end
+
+    def test_create_entry_drops_mask_fields_in_objects
+      entry = JSON.parse(@logger.create_entry(x: Struct.new(:password, :name).new('PASSX', 'pooza')))
+
+      assert_equal({'name' => 'pooza'}, entry['x'])
+    end
+
+    # 伏せるものが無い値は、これまでと同じ形で出る。
+    def test_create_entry_keeps_shapes_of_objects
+      {
+        Set[1, 'x'] => [1, 'x'], Struct.new(:a).new('x') => {'a' => 'x'}, :abc => 'abc',
+        (1..3) => '1..3', Pathname('/a/b') => '/a/b', RuntimeError.new('boom') => 'boom',
+        String => 'String', Date.new(2026, 1, 2) => '2026-01-02',
+        Time.at(0).utc => '1970-01-01T00:00:00.000Z', BigDecimal('1.5') => '1.5',
+        1.5 => 1.5, 1 => 1, true => true, proc {} => {}
+      }.each do |value, expected|
+        assert_equal(expected, JSON.parse(@logger.create_entry(x: value))['x'], value.class)
+      end
+    end
+
+    # 🔴 JSON にできない数を渡すと、ログを出そうとした側が落ちていた (#803)。
+    def test_create_entry_survives_numbers_json_cannot_hold
+      {
+        Float::NAN => 'NaN', Float::INFINITY => 'Infinity', -Float::INFINITY => '-Infinity',
+        Rational(1, 3) => '1/3', Complex(0, 1) => '0+1i'
+      }.each do |value, expected|
+        assert_equal(expected, JSON.parse(@logger.create_entry(x: value))['x'])
+        assert_equal(expected, JSON.parse(@logger.create_entry([{x: [value]}])).dig(0, 'x', 0))
+        assert_equal(expected.to_json, @logger.create_entry(value))
+      end
+    end
+
+    # 循環や、読むと例外を上げる値は、その値だけを印に替える (#803)。残りの欄は出す。
+    def test_create_entry_survives_objects_that_cannot_be_expanded
+      circular = custom_object('https://u:PASSX@h.example/')
+      circular.instance_variable_set(:@peer, custom_object([circular]))
+      raising = Class.new {def as_json(*) = raise('PASSX')}.new
+      unimplemented = Class.new {def as_json(*) = raise(NotImplementedError)}.new
+      [circular, raising, unimplemented].each do |object|
+        entry = JSON.parse(@logger.create_entry(a: 1, x: {y: object}))
+
+        assert_equal(1, entry['a'])
+        assert_match(/\A\[UNMASKABLE /, entry.dig('x', 'y'))
+      end
+
+      entry = JSON.parse(@logger.create_entry(BasicObject.new))
+
+      assert_equal({'_mask_error' => true, 'class' => 'BasicObject'}, entry)
+    end
+
+    def test_create_entry_survives_a_circular_hash
+      hash = {a: 1, 'https://u:PASSX@h.example/' => 2}
+      hash[:self] = hash
+      entry = JSON.parse(@logger.create_entry(hash))
+
+      assert_true(entry['_mask_error'])
+      assert_equal(['a', 'https://u:[FILTERED]@h.example/', 'self'], entry['keys'])
+    end
+
+    # 深すぎて JSON にできない入れ子でも、行を残す (#803)。
+    def test_create_entry_survives_deep_nesting
+      [1000, 20_000].each do |depth|
+        entry = JSON.parse(@logger.create_entry(x: depth.times.inject('PASSX') {|v, _| [v]}))
+
+        assert_true(entry['_mask_error'])
+        assert_equal(['x'], entry['keys'])
+      end
+    end
+
+    def test_create_entry_masks_hash_keys
+      a = 'https://u:PASSX@h.example/a?token=SECRETX'
+      b = 'https://u:PASSY@h.example/a?token=SECRETY'
+      masked = 'https://u:[FILTERED]@h.example/a?token=[FILTERED]'
+      [[a, b], [a.to_sym, b.to_sym], [a, b].map {|v| Ginseng::URI.parse(v)}].each do |keys|
+        entry = JSON.parse(@logger.create_entry(x: keys.zip([1, 2]).to_h, 'https://h.example/' => 3))
+
+        # ⚠ 伏せた結果が同じになっても、値は両方残る。
+        assert_equal({masked => 1, "#{masked} (2)" => 2}, entry['x'])
+        assert_equal(3, entry['https://h.example/'])
+      end
+    end
+
+    # URI のキーは、文中の URL とみなさず全体で伏せる（空白で切ると、パスワードの後ろが残る）。
+    def test_create_entry_masks_uri_keys_as_a_whole
+      uri = Ginseng::URI.parse('https://h.example/')
+      uri.user = 'u'
+      uri.password = 'PASSX SECRETX'
+      entry = @logger.create_entry(uri => 1)
+
+      assert_not_include(entry, 'PASSX')
+      assert_not_include(entry, 'SECRETX')
+      assert_include(entry, 'h.example')
+    end
+
+    # 不正なバイト列がオブジェクトの中にあっても、キーと伏せた URL を残す。
+    def test_create_entry_scrubs_broken_bytes_in_objects
+      url = 'https://u:PASSX@h.example/a?token=SECRETX'
+      entry = JSON.parse(@logger.create_entry(x: Struct.new(:text, :url).new("a\xFF", url)))
+
+      assert_true(entry['_encoding_error'])
+      assert_equal('a?', entry.dig('x', 'text'))
+      assert_equal('https://u:[FILTERED]@h.example/a?token=[FILTERED]', entry.dig('x', 'url'))
+    end
+
+    # ⚠ 組み立てられない URI の中に不正なバイト列がある形。`InvalidURIError` ではなく `ArgumentError` になる。
+    def test_create_entry_survives_an_unassemblable_uri_with_broken_bytes
+      uri = Ginseng::URI.new
+      uri.path = "1:\xFF"
+
+      assert_true(JSON.parse(@logger.create_entry(url: uri))['_mask_error'])
+    end
+
     private
+
+    def custom_object(value)
+      object = Object.new
+      object.instance_variable_set(:@value, value)
+      return object
+    end
 
     # `initialize` の中で出す warn を拾う。
     def create_logger

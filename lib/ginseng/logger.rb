@@ -137,6 +137,9 @@ module Ginseng
         return create_scrubbed_entry(src)
       rescue JSON::GeneratorError, EncodingError
         return create_scrubbed_entry(src)
+      rescue StandardError, SystemStackError, NotImplementedError
+        # ⚠ 自分自身を含む Hash など。`create_message` の手前（`broken?`）や JSON にする時点で落ちる形を受ける (#803)。
+        return mask_error_entry(src).to_json
       end
 
       # ⚠⚠ **どの形で渡されても mask を通すこと (#529)。**
@@ -172,16 +175,31 @@ module Ginseng
           # 分岐するので、ここで型を絞る必要は無い。
           return mask(src)
         end
-      rescue
+      rescue StandardError, SystemStackError, NotImplementedError
         # ⚠⚠ **fail closed (#529)。** ここへ来た時点で mask を通せていないので、
         # 素の src を返すと資格情報が平文で出る（#518 で実際に踏んだ型）。
-        # ⚠ キー名は mask が元から残す側なので、手掛かりとして添える。
-        entry = {MASK_ERROR_FIELD => true, class: src.class.to_s}
-        entry[:keys] = src.keys.map(&:to_s) if src.is_a?(Hash)
-        return entry
+        return mask_error_entry(src)
       end
 
       private
+
+      # マスクを通せなかった行。⚠ キー名は mask が元から残す側なので、手掛かりとして添える。
+      def mask_error_entry(src)
+        name = ::Kernel.instance_method(:class).bind_call(src).to_s
+        entry = {MASK_ERROR_FIELD => true, class: name}
+        entry[:keys] = src.keys.map {|key| error_entry_key(key)} if ::Hash === src # rubocop:disable Style/CaseEquality
+        return entry
+      end
+
+      # ⚠ キーに入れた URL は伏せる (#800)。普通の名前は `mask` を通さない（`mask` 自体が落ちているとき、
+      # 手掛かりが消えるため）。どちらでも読めないキーは、型だけを残す。
+      def error_entry_key(key)
+        name = key.to_s
+        return name if name.match?(/\A[[:word:]. -]*\z/)
+        return scrub(mask(name))
+      rescue StandardError
+        return key.class.to_s
+      end
 
       # 設定の `/logger/level` (#755)。⚠⚠ **読めなくても例外を上げない。** ログの出口が設定の
       # 不備で落ちると、その例外を書く先も無い。
