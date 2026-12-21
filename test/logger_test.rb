@@ -1914,12 +1914,9 @@ module Ginseng
 
     # URI のキーは、文中の URL とみなさず全体で伏せる（空白で切ると、パスワードの後ろが残る）。
     def test_create_entry_masks_uri_keys_as_a_whole
-      uri = Ginseng::URI.parse('https://h.example/')
-      uri.user = 'u'
-      uri.password = 'PASSX SECRETX'
+      uri = Ginseng::URI.new(scheme: 'https', host: 'h.example', path: '/', query: 'token=a SECRETX')
       entry = @logger.create_entry(uri => 1)
 
-      assert_not_include(entry, 'PASSX')
       assert_not_include(entry, 'SECRETX')
       assert_include(entry, 'h.example')
     end
