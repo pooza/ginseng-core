@@ -192,6 +192,12 @@ module Ginseng
         return entry
       end
 
+      # 値の型の名前。⚠ `class` を持たない値（`BasicObject`）や、`class` という欄を持つ値（`Struct`）がある。
+      # 後者は素で呼ぶと、型ではなく中身が出る。型のほうも `to_s` を上書きしていることがある。
+      def class_name_of(value)
+        return ::Module.instance_method(:to_s).bind_call(CLASS_OF.bind_call(value))
+      end
+
       # ⚠ キーに入れた URL は伏せる (#800)。普通の名前は `mask` を通さない（`mask` 自体が落ちているとき、
       # 手掛かりが消えるため）。オブジェクトのキーと、読めないキーは、型だけを残す（`to_s` は中身を出す）。
       # ⚠ 先に `scrub` する。この行は `create_entry` の最後の網からも出るので、後で直す所が無い。
@@ -281,12 +287,12 @@ module Ginseng
       # ⚠ **UTF-8 以外の妥当な文字列は壊さないこと。**Shift_JIS のような正しい
       # 文字列まで `?` にすると、読めたはずのログが読めなくなる。
       # ⚠ 自分自身を含む Hash・配列は、1 周で例外にする（`create_entry` の最後の網が受ける）。
-      def scrub(value, walk = Walk.new)
+      def scrub(value, path = {}.compare_by_identity)
         case value
         in Hash
-          return walk.container(value) {value.to_h {|k, v| [scrub(k, walk), scrub(v, walk)]}}
+          return descend(value, path) {value.to_h {|k, v| [scrub(k, path), scrub(v, path)]}}
         in Array
-          return walk.container(value) {value.map {|v| scrub(v, walk)}}
+          return descend(value, path) {value.map {|v| scrub(v, path)}}
         in Symbol
           return scrub(value.to_s).to_sym
         in String
