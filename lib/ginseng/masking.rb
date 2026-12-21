@@ -158,6 +158,8 @@ module Ginseng
         return arg.reject {|v| v.to_s.empty?}.map {|v| mask(v)}
       in String
         return mask_fields_in(mask_urls_in(arg))
+      in ::Addressable::URI | ::URI::Generic
+        return mask_uri(arg)
       else
         return arg
       end
@@ -201,6 +203,18 @@ module Ginseng
     end
 
     private
+
+    # URI のオブジェクトを、伏せた文字列にする (#800)。
+    #
+    # 🔴 **オブジェクトのまま返さない。** JSON にするとき、Addressable は `password` や `query` の属性に
+    # 展開され、標準の URI は `to_s` になる。どちらもマスクを通らず、平文で出ていた。
+    # ⚠ まるごと 1 つの URL なので `mask_url` に通す（空白を含むパスワードやクエリも切らない）。
+    # `scheme://` で始まらない形（`view-source:https://…` など）は、中の URL を探す側へ回す。
+    def mask_uri(uri)
+      text = uri.to_s
+      text = text.match?(URL_PATTERN) ? mask_url(text) : mask_urls_in(text)
+      return mask_fields_in(text)
+    end
 
     # ⚠⚠ **ASCII 非互換なエンコーディングは `include?` の時点で落ちる (#591)。**
     def utf8_compatible(text)

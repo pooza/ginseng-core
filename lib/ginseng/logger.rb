@@ -226,6 +226,8 @@ module Ginseng
           return true unless value.valid_encoding?
           # ⚠ ASCII-8BIT は「妥当」だが、非 ASCII を含むと JSON にできない。
           return value.encoding == Encoding::BINARY && !value.ascii_only?
+        in ::Addressable::URI | ::URI::Generic
+          return broken?(value.to_s)
         else
           return false
         end
@@ -246,6 +248,8 @@ module Ginseng
         in String
           return value.scrub('?') if value.encoding == Encoding::UTF_8
           return value.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: '?')
+        in ::Addressable::URI | ::URI::Generic
+          return scrub(value.to_s)
         else
           return value
         end
