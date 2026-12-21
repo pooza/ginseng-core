@@ -210,8 +210,11 @@ module Ginseng
     # 展開され、標準の URI は `to_s` になる。どちらもマスクを通らず、平文で出ていた。
     # ⚠ まるごと 1 つの URL なので `mask_url` に通す（空白を含むパスワードやクエリも切らない）。
     # `scheme://` で始まらない形（`view-source:https://…` など）は、中の URL を探す側へ回す。
+    # ⚠ 不正なバイト列は、正規表現に当てる前に直す。`mask` は `Logger` を通らずに直接呼ばれることがある
+    # （Sentry の `before_send`）ので、`create_entry` の手当てだけでは足りない。
     def mask_uri(uri)
-      text = uri.to_s
+      text = utf8_compatible(uri.to_s)
+      text = text.scrub('?') unless text.valid_encoding?
       text = text.match?(URL_PATTERN) ? mask_url(text) : mask_urls_in(text)
       return mask_fields_in(text)
     end

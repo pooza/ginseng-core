@@ -1375,6 +1375,8 @@ module Ginseng
       assert_not_match(/SECRET/, entry)
       assert_match(/example\.com/, entry)
       assert_match(/_encoding_error/, entry)
+      # ⚠⚠ `mask` を直接呼ぶ利用側（Sentry の `before_send`）でも、例外にならない。
+      assert_equal({url: 'https://example.com/??token=[FILTERED]'}, @logger.mask(url: uri))
     end
 
     def test_create_message_masks_top_level_array
