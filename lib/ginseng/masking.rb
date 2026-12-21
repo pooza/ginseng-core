@@ -25,8 +25,8 @@ module Ginseng
     # ⚠ 文字列の中の `key=value` と URL の userinfo も別ファイル (#661)。形は `UrlPath` と同じ。
     include TextFields
     include UrlAuthority
-    # ⚠ Hash・配列・文字列・URI 以外の値と、Hash のキーも別ファイル (#800)。形は `UrlPath` と同じ。
-    include Objects
+    # ⚠ Hash・配列を辿ることと、Hash のキー・数も別ファイル (#800)。形は `UrlPath` と同じ。
+    include Containers
 
     FILTERED = '[FILTERED]'
 
@@ -143,10 +143,8 @@ module Ginseng
       return name.strip.downcase
     end
 
-    # ログ出力用にマスクした複製を返す。
-    #
-    # ⚠ URI のオブジェクトは、伏せた文字列になる。`Set`・`Struct`・任意のオブジェクトなどは、JSON にしたときと
-    # 同じ形の Hash・配列・文字列に展開してから伏せる (#800)。
+    # ログ出力用にマスクした複製を返す。⚠ URI のオブジェクトは、伏せた文字列になる (#800)。
+    # ⚠ `Set`・`Struct`・任意のオブジェクトは、中を見ずにそのまま返す。中の URL は伏せられない。
     #
     # ⚠ 引数は変更しないこと。以前は arg.delete / arg[k]= で入力そのものを
     # 書き換えており、ログに渡しただけで呼び出し元の Hash から mask_fields の
@@ -155,7 +153,7 @@ module Ginseng
     # arg を delete するためマスクが効かず、シンボルキーが二重に生えたうえで
     # 素の値がログに出ていた (#478)。
     def mask(arg)
-      return mask_value(arg, Walk.new)
+      return mask_value(arg, {}.compare_by_identity)
     end
 
     # 文字列の中に埋まった URL を 1 つずつ mask_url へ通す (#582)。
@@ -196,23 +194,6 @@ module Ginseng
     end
 
     private
-
-    # `mask` の本体。`walk` は、辿った値の記録（循環を見つけ、オブジェクトの中を二度辿らないため）。
-    def mask_value(arg, walk)
-      return mask_object(arg, walk) if object?(arg, walk)
-      case arg
-      in Hash
-        return walk.container(arg) {mask_entries(arg, walk)}
-      in Array
-        return walk.container(arg) {arg.reject {|v| empty_value?(v)}.map {|v| mask_value(v, walk)}}
-      in String
-        return mask_fields_in(mask_urls_in(arg))
-      in ::Addressable::URI | ::URI::Generic
-        return mask_uri(arg)
-      else
-        return mask_scalar(arg, walk)
-      end
-    end
 
     # URI のオブジェクトを、伏せた文字列にする (#800)。
     #

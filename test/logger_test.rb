@@ -1,7 +1,5 @@
 # frozen_string_literal: true
 
-require 'net/http'
-
 module Ginseng
   class LoggerTest < TestCase
     # ⚠ 不正な UTF-8 バイト列。`\xE3\x81` は 3 バイト文字の途中で切れている
@@ -1800,61 +1798,6 @@ module Ginseng
       end
     end
 
-    # Hash・配列・文字列・URI 以外の値も伏せる (#800)。オブジェクトのまま JSON にすると中身が平文で出る。
-    def test_create_entry_masks_other_objects
-      url = 'https://u:PASSX@h.example/a?token=SECRETX'
-      uri = Ginseng::URI.parse(url)
-      struct = Struct.new(:url)
-      objects = [
-        Set[url], Set[uri], struct.new(uri), Data.define(:url).new(url), Data.define(:url).new(uri), [struct.new(uri)].each,
-        url.to_sym, Pathname(url), RuntimeError.new(url), SimpleDelegator.new(struct.new(uri)),
-        custom_object(uri), (url..url)
-      ]
-      objects.each do |object|
-        [object, {x: object}, [object], {x: Set[object]}].each do |src|
-          entry = @logger.create_entry(src)
-
-          assert_not_include(entry, 'PASSX', object.class)
-          assert_not_include(entry, 'SECRETX', object.class)
-          assert_include(entry, 'h.example', object.class)
-        end
-      end
-    end
-
-    # 入れ子の URI は、属性に分かれる前に URL として伏せる（パスの資格情報はキー名では分からない）。
-    def test_create_entry_masks_uri_paths_in_objects
-      uri = Ginseng::URI.parse('https://hooks.slack.com/services/T0/B0/SECRETX')
-      objects = [
-        Set[uri], Struct.new(:url).new(uri), Data.define(:url).new(uri), custom_object(uri),
-        SimpleDelegator.new([uri]), DelegateClass(Array).new([uri]), Set[DelegateClass(Array).new([uri])]
-      ]
-      objects.each do |object|
-        entry = @logger.create_entry(x: object)
-
-        assert_not_include(entry, 'SECRETX', object.class)
-        assert_include(entry, 'hooks.slack.com', object.class)
-      end
-    end
-
-    def test_create_entry_drops_mask_fields_in_objects
-      entry = JSON.parse(@logger.create_entry(x: Struct.new(:password, :name).new('PASSX', 'pooza')))
-
-      assert_equal({'name' => 'pooza'}, entry['x'])
-    end
-
-    # 伏せるものが無い値は、これまでと同じ形で出る。
-    def test_create_entry_keeps_shapes_of_objects
-      {
-        Set[1, 'x'] => [1, 'x'], Struct.new(:a).new('x') => {'a' => 'x'}, :abc => 'abc',
-        (1..3) => '1..3', Pathname('/a/b') => '/a/b', RuntimeError.new('boom') => 'boom',
-        String => 'String', Date.new(2026, 1, 2) => '2026-01-02',
-        Time.at(0).utc => '1970-01-01T00:00:00.000Z', BigDecimal('1.5') => '1.5',
-        1.5 => 1.5, 1 => 1, true => true, proc {} => {}
-      }.each do |value, expected|
-        assert_equal(expected, JSON.parse(@logger.create_entry(x: value))['x'], value.class)
-      end
-    end
-
     # 🔴 JSON にできない数を渡すと、ログを出そうとした側が落ちていた (#803)。
     def test_create_entry_survives_numbers_json_cannot_hold
       {
@@ -1865,24 +1808,6 @@ module Ginseng
         assert_equal(expected, JSON.parse(@logger.create_entry([{x: [value]}])).dig(0, 'x', 0))
         assert_equal(expected.to_json, @logger.create_entry(value))
       end
-    end
-
-    # 循環や、読むと例外を上げる値は、その値だけを印に替える (#803)。残りの欄は出す。
-    def test_create_entry_survives_objects_that_cannot_be_expanded
-      circular = custom_object('https://u:PASSX@h.example/')
-      circular.instance_variable_set(:@peer, custom_object([circular]))
-      raising = Class.new {def as_json(*) = raise('PASSX')}.new
-      unimplemented = Class.new {def as_json(*) = raise(NotImplementedError)}.new
-      [circular, raising, unimplemented].each do |object|
-        entry = JSON.parse(@logger.create_entry(a: 1, x: {y: object}))
-
-        assert_equal(1, entry['a'])
-        assert_match(/\A\[UNMASKABLE /, entry.dig('x', 'y'))
-      end
-
-      entry = JSON.parse(@logger.create_entry(BasicObject.new))
-
-      assert_equal({'_mask_error' => true, 'class' => 'BasicObject'}, entry)
     end
 
     def test_create_entry_survives_a_circular_hash
@@ -1917,79 +1842,6 @@ module Ginseng
       end
     end
 
-    # 🔴🔴 見せる欄を `to_json` / `as_json` で絞っている型の、隠していた中身を新しく出さない (#800)。
-    # ⚠ JSON にするときに使われる順は、置き場所で違う。外では `to_json`、オブジェクトの中では `as_json`。
-    def test_create_entry_reads_objects_in_the_same_order_as_json
-      target = Struct.new(:id, :session)
-      delegate = DelegateClass(target)
-      hash = Class.new(Hash) {def initialize = super.merge!(session: 'SESSX')}
-      views = {
-        to_json: Module.new {def to_json(*) = '{"json":"https://u:PASSX@h.example/"}'},
-        as_json: Module.new {def as_json(*) = {as: 'https://u:PASSX@h.example/'}},
-        both: nil,
-      }
-      views[:both] = views.values_at(:to_json, :as_json)
-      json = {'json' => 'https://u:[FILTERED]@h.example/'}
-      as = {'as' => 'https://u:[FILTERED]@h.example/'}
-      raw = {'id' => 1, 'session' => 'SESSX'}
-      # 土台 => {絞り方 => [外, 中]}。⚠ 土台の中身が出る所は、v7.4.2 でも同じ中身が出ていた。
-      {
-        target => {to_json: [json, raw], as_json: [as, as], both: [json, as]},
-        SimpleDelegator => {to_json: [json, raw], as_json: [raw, as], both: [json, as]},
-        delegate => {to_json: [json, raw], as_json: [raw, as], both: [json, as]},
-        hash => {as_json: [raw.slice('session'), as], both: [raw.slice('session'), as]},
-      }.each do |base, cases|
-        cases.each do |name, (outside, inside)|
-          args = {target => [1, 'SESSX'], hash => []}.fetch(base, [target.new(1, 'SESSX')])
-          subclass = Class.new(base) {include(*views[name])}.new(*args)
-          singleton = base.new(*args).extend(*views[name])
-          [subclass, singleton].each do |object|
-            assert_equal(outside, JSON.parse(@logger.create_entry([object])).first, [base, name])
-            assert_equal(inside, JSON.parse(@logger.create_entry(Set[object])).first, [base, name])
-            assert_equal(inside, JSON.parse(@logger.create_entry(x: {y: custom_object(object)})).dig('x', 'y', 'value'))
-          end
-        end
-      end
-    end
-
-    # ⚠ 同じ値が外と中の両方にあっても、それぞれの取り出し方で出す。
-    def test_create_entry_does_not_mix_results_of_inside_and_outside
-      type = Class.new do
-        def to_json(*) = '{"json":1}'
-        def as_json(*) = {as: 1}
-      end
-      object = type.new
-      json = {'json' => 1}
-      as = {'as' => 1}
-
-      assert_equal([json, [as], json], JSON.parse(@logger.create_entry([object, Set[object], object])))
-      assert_equal([[as], json], JSON.parse(@logger.create_entry([Set[object], object])))
-    end
-
-    def test_create_entry_reads_delegators_and_proxies
-      proxy = Module.new do
-        def method_missing(name, *) = name == :to_json ? '{"a":1}' : super
-        def respond_to_missing?(name, all = false) = name == :to_json || super
-      end
-      delegator = Class.new(SimpleDelegator) {include proxy}
-      date = Class.new(Date) {def to_json(*) = '"SESSX"'}.new(2026, 1, 2)
-
-      assert_equal({'a' => 1}, JSON.parse(@logger.create_entry(SimpleDelegator.new({a: 1}))))
-      assert_equal({'a' => 1}, JSON.parse(@logger.create_entry(delegator.new({b: 1}))))
-      assert_equal(['2026-01-02'], JSON.parse(@logger.create_entry(Set[date])))
-    end
-
-    # 数の派生は、中でも `as_json` が自分自身を返すので `to_json` が使われる。
-    # ⚠ URI の派生は、`as_json` を持っていても必ず URL として伏せる。
-    def test_create_entry_reads_subclasses_inside_objects
-      number = Class.new(Numeric) {def to_json(*) = '{"a":1}'}.new
-      uri = Class.new(Ginseng::URI) {def as_json(*) = {path: path}}.parse('https://hooks.slack.com/services/T0/B0/SECRETX')
-
-      assert_equal([{'a' => 1}], JSON.parse(@logger.create_entry(Set[number])))
-      assert_not_include(@logger.create_entry(Set[uri]), 'SECRETX')
-      assert_equal('[UNMASKABLE BasicObject]', @logger.mask(BasicObject.new))
-    end
-
     # 🔴 自分自身を含む大きな Hash・配列で、ログの出口を止めない。直す前は 5,000 キーで 17 秒掛かった。
     # ⚠ 時間は機械によるので、中を何回見たかで確かめる。
     def test_create_entry_reads_circular_containers_once
@@ -2018,60 +1870,6 @@ module Ginseng
       assert_equal(expected, JSON.parse(@logger.create_entry(hash)))
     end
 
-    # `==` が真でも別の値なら、結果を使い回さない。
-    def test_mask_does_not_reuse_results_of_equal_objects
-      type = Struct.new(:id, :name) do
-        def ==(other) = id == other.id
-        alias_method :eql?, :==
-        def hash = id.hash
-      end
-      expected = [{id: 1, name: 'a'}, {id: 1, name: 'b'}]
-
-      assert_equal(expected, @logger.mask([type.new(1, 'a'), type.new(1, 'b')]))
-      assert_equal([expected], @logger.mask([[type.new(1, 'a'), type.new(1, 'b')].each]))
-    end
-
-    def test_create_entry_expands_to_hash_and_as_json
-      to_hash = Class.new {def to_hash = {a: 1, password: 'PASSX', b: nil}}.new
-      as_json = Class.new {def as_json(*) = {a: 1, password: 'PASSX', b: ''}}.new
-      number = Class.new(Numeric) {def as_json(*) = {a: 1}}.new
-      itself = Class.new do
-        def as_json(*) = self
-        def to_s = 'https://u:PASSX@h.example/'
-      end.new
-
-      assert_equal({'a' => 1}, JSON.parse(@logger.create_entry(to_hash)))
-      assert_equal({'a' => 1}, JSON.parse(@logger.create_entry(as_json)))
-      assert_equal({'a' => 1}, JSON.parse(@logger.create_entry(number)))
-      assert_equal('https://u:[FILTERED]@h.example/', JSON.parse(@logger.create_entry(itself)))
-    end
-
-    # `method` を上書きしている型。素で呼ぶと、展開できない値になる。
-    def test_create_entry_expands_http_requests
-      request = ::Net::HTTP::Post.new('/services', 'Authorization' => 'Bearer SECRETX')
-      entry = @logger.create_entry(request:)
-
-      assert_include(entry, 'user-agent')
-      assert_not_include(entry, 'SECRETX')
-    end
-
-    # 展開できない値の印と失敗の行に出すのは、型だけ。`class` という欄の中身を出さない。
-    def test_create_entry_names_only_the_class_of_unmaskable_objects
-      struct = Struct.new(:class, :peer).new('PASSX', nil) # rubocop:disable Lint/StructNewOverride
-      struct.peer = struct
-      raising = Class.new do
-        def self.to_s = 'https://u:PASSX@h.example/'
-        def as_json(*) = raise('x')
-        def class = 'https://u:PASSX@h.example/'
-      end.new
-      [struct, raising].each do |object|
-        entry = @logger.create_entry(a: 1, x: object)
-
-        assert_not_include(entry, 'PASSX')
-        assert_match(/"x":"\[UNMASKABLE #<Class:0x\h+>\]"/, entry)
-      end
-    end
-
     # 失敗の行も、必ず妥当な UTF-8 で、キーに入れた URL は全体を伏せる (#518 / #800)。
     def test_create_entry_masks_and_scrubs_keys_of_failed_lines
       uri = Ginseng::URI.new(scheme: 'https', host: 'h.example', path: '/', query: 'token=a SECRETX')
@@ -2085,157 +1883,6 @@ module Ginseng
       assert_not_include(entry, 'SECRETX')
       assert_equal(['café', 'abc?'], keys[1..2])
       assert_match(/\A#<Class:0x\h+>\z/, keys[3])
-    end
-
-    # 🔴 同じ値を二度展開しない。親を指す子の配列や共有の多い値で、辿る道の数だけ時間が掛かっていた。
-    def test_mask_expands_each_object_once
-      count = 0
-      type = Class.new do
-        attr_accessor :links
-
-        define_method(:as_json) do |*|
-          count += 1
-          {links:}
-        end
-      end
-      root = type.new
-      root.links = Array.new(100) {type.new.tap {|v| v.links = [root]}}
-
-      assert_match(/\A\[UNMASKABLE /, @logger.mask(root.links).last)
-      # ⚠ 親は最初の 1 回だけ。子は 1 回ずつ。
-      assert_equal(101, count)
-
-      count = 0
-      shared = 12.times.inject(type.new) {|v, _| type.new.tap {|w| w.links = [v, v]}}
-
-      assert_kind_of(Hash, @logger.mask(shared))
-      assert_equal(13, count)
-    end
-
-    # 深すぎる値は、スタックが尽きる前に止める。印に替わるのはその値だけ。
-    def test_create_entry_stops_at_deep_objects
-      type = Struct.new(:next)
-      deep = 5000.times.inject(type.new('x')) {|v, _| type.new(v)}
-      shallow = 50.times.inject(type.new('x')) {|v, _| type.new(v)}
-      entry = JSON.parse(@logger.create_entry(a: 1, deep:, shallow:))
-
-      assert_equal(1, entry['a'])
-      assert_match(/\A\[UNMASKABLE /, entry['deep'])
-      assert_kind_of(Hash, entry['shallow'])
-    end
-
-    # 深さで止めるのはオブジェクトの中だけ。素の配列は、JSON にできる深さまで従来どおり出す。
-    def test_create_entry_limits_depth_only_inside_objects
-      type = Struct.new(:next)
-      struct = 260.times.inject(type.new('x')) {|v, _| type.new(v)}
-      array = 260.times.inject('x') {|v, _| [v]}
-
-      assert_match(/\A\[UNMASKABLE /, @logger.mask(struct))
-      assert_equal(array, @logger.mask(array))
-    end
-
-    # 深すぎて止めた値も、もっと浅い所にあれば出す。並び順で結果を変えない。
-    def test_create_entry_keeps_shallow_values_shared_with_deep_ones
-      type = Struct.new(:next)
-      leaf = type.new('visible')
-      chain = 260.times.each_with_object([leaf]) {|_, nodes| nodes.push(type.new(nodes.last))}
-      [[chain.last, leaf], [leaf, chain.last], chain, chain.reverse].each do |src|
-        entry = JSON.parse(@logger.create_entry(x: src))['x']
-
-        assert_equal({'next' => 'visible'}, entry[src.index {|v| v.equal?(leaf)}])
-        assert_match(/\A\[UNMASKABLE /, entry[src.index {|v| v.equal?(chain.last)}])
-        # ⚠ 出ないのは、単独でも深すぎる値だけ（外側の Hash と配列で 2 段）。
-        assert_operator(entry.grep(String).size, :<=, 13)
-      end
-    end
-
-    # 無作為のつながりでも、並び順や一緒に渡した値で結果を変えない。
-    # ⚠ 深さで失敗した値の覚え方は、手で選んだ形では間違いを見つけられなかった (#805)。
-    def test_mask_does_not_depend_on_siblings
-      random = Random.new(1)
-      type = Struct.new(:id, :links)
-      walk = ->(v) {@logger.send(:mask_value, v, Masking::Walk.new(max_depth: 14))}
-      500.times do
-        nodes = Array.new(12) {|i| type.new(i)}
-        cyclic = random.rand < 0.4
-        nodes.each_with_index do |node, i|
-          near = cyclic ? nodes : nodes[[i - 3, 0].max...i]
-          node.links = near.sample(random.rand(3), random:)
-        end
-        src = nodes.shuffle(random:)
-
-        assert_equal(src.map {|v| walk.call([v]).first}, walk.call(src))
-      end
-    end
-
-    # 上限の手前までは出し、超えた値だけを印にする（JSON にできない深さになると、行ごと落ちる）。
-    def test_create_entry_limits_depth_before_json_does
-      [[245, Hash], [260, String], [400, String]].each do |depth, type|
-        object = custom_object(depth.times.inject('x') {|v, _| [v]})
-        entry = JSON.parse(@logger.create_entry(x: object, y: 1), max_nesting: false)
-
-        assert_kind_of(type, entry['x'], depth)
-        assert_equal(1, entry['y'])
-      end
-    end
-
-    # 🔴 失敗に時間が掛かる値が並んでも、個数に比例して止まらない。
-    def test_mask_gives_up_after_wasting_too_much
-      good = Struct.new(:a).new(1)
-      # 毎回新しい値を返す型・スタックが尽きる型は、10 個ほどで打ち切る。
-      [proc {[dup]}, proc {raise SystemStackError}].each do |body|
-        count = 0
-        type = Class.new {define_method(:as_json) {|*| (count += 1) && instance_exec(&body)}}
-        result = @logger.mask([*Array.new(300) {type.new}, good])
-
-        assert_operator(count, :<=, 9000)
-        assert_equal(301, result.grep(/\A\[UNMASKABLE /).size)
-      end
-      # ⚠ 軽い失敗がいくつ並んでも、出せる値は出す。
-      light = Array.new(1000) {Class.new {def as_json(*) = raise('x')}.new}
-
-      assert_equal({a: 1}, @logger.mask([*light, good]).last)
-    end
-
-    # ⚠ 委譲型が空かどうかを見るとき、包んでいる中身の全体を文字列にしない。
-    def test_mask_does_not_stringify_delegated_values
-      array = Class.new(Array) {def to_s = raise('to_s')}.new([1])
-
-      assert_equal({x: [1]}, @logger.mask(x: SimpleDelegator.new(array)))
-      assert_equal({}, @logger.mask(x: SimpleDelegator.new(''), y: Class.new(SimpleDelegator) {def to_s = ''}.new([1])))
-    end
-
-    # `==` が真でも別の値なら、失敗も循環も別に数える。
-    def test_mask_tells_equal_objects_apart
-      type = Struct.new(:body) do
-        def as_json(*) = body.is_a?(Exception) ? raise(body) : {body:}
-        def ==(_other) = true
-        def eql?(_other) = true
-        def hash = 0
-      end
-
-      assert_equal({body: 1}, @logger.mask([type.new(StandardError.new), type.new(1)]).last)
-      assert_equal({body: {body: 1}}, @logger.mask(type.new(type.new(1))))
-    end
-
-    # ⚠ 毎回新しいオブジェクトを返す型は、スタックが尽きる前に止める。
-    def test_mask_stops_endless_expansion_early
-      count = 0
-      type = Class.new {define_method(:as_json) {|*| (count += 1) && dup}}
-
-      assert_match(/\A\[UNMASKABLE /, @logger.mask(type.new))
-      assert_operator(count, :<=, 1000)
-    end
-
-    # 循環した Hash・配列も、1 周で見つける（スタックが尽きるまで辿らない）。
-    def test_mask_finds_circular_containers_at_once
-      hash = {a: 1}
-      hash[:self] = [hash]
-
-      assert_raise(Masking::Walk::Error) {@logger.mask(hash)}
-      assert_equal(['[UNMASKABLE Object]', '[UNMASKABLE Object]'], @logger.mask(Array.new(2) {custom_object(hash)}))
-      # ⚠ 循環ではない、同じ値の繰り返しは出す。
-      assert_equal([[1], [1]], @logger.mask([same = [1], same]))
     end
 
     # 失敗の行のキーは、オブジェクトなら型だけ（`to_s` は中身を出す）。読めないキーでも行を残す。
@@ -2252,15 +1899,6 @@ module Ginseng
         assert_true(JSON.parse(entry)['_mask_error'])
         assert_equal('self', JSON.parse(entry)['keys'].last)
       end
-    end
-
-    # 空の要素は配列と同じく出さない。⚠ `Struct` などは中身を持つので、`to_s` が空でも出す
-    # （`to_s` を呼ぶと中身全体の `inspect` になり、段ごとに繰り返すと桁違いに遅い）。
-    def test_create_entry_drops_empty_elements
-      struct = Struct.new(:a) {def to_s = ''}
-
-      assert_equal([1, [2]], JSON.parse(@logger.create_entry([1, nil, '', [2, nil]])))
-      assert_equal([{'a' => 1}], JSON.parse(@logger.create_entry(Set[nil, '', struct.new(1)])))
     end
 
     # ⚠ 打ち切りの合図は飲まない。
@@ -2303,16 +1941,6 @@ module Ginseng
       assert_include(entry, 'h.example')
     end
 
-    # 不正なバイト列がオブジェクトの中にあっても、キーと伏せた URL を残す。
-    def test_create_entry_scrubs_broken_bytes_in_objects
-      url = 'https://u:PASSX@h.example/a?token=SECRETX'
-      entry = JSON.parse(@logger.create_entry(x: Struct.new(:text, :url).new("a\xFF", url)))
-
-      assert_true(entry['_encoding_error'])
-      assert_equal('a?', entry.dig('x', 'text'))
-      assert_equal('https://u:[FILTERED]@h.example/a?token=[FILTERED]', entry.dig('x', 'url'))
-    end
-
     # ⚠ 組み立てられない URI の中に不正なバイト列がある形。`InvalidURIError` ではなく `ArgumentError` になる。
     def test_create_entry_survives_an_unassemblable_uri_with_broken_bytes
       uri = Ginseng::URI.new
@@ -2321,13 +1949,90 @@ module Ginseng
       assert_true(JSON.parse(@logger.create_entry(url: uri))['_mask_error'])
     end
 
-    private
+    # 🔴🔴 見せる欄を型の側で絞っているオブジェクトの、隠していた中身を出さない (#800)。
+    # `mask` は `Set`・`Struct`・任意のオブジェクトに触らず、JSON にするときの選び方に任せる。
+    def test_create_entry_leaves_objects_to_their_own_json
+      page = Class.new(SimpleDelegator) do
+        include Enumerable
 
-    def custom_object(value)
-      object = Object.new
-      object.instance_variable_set(:@value, value)
-      return object
+        def each(&) = self[:items].each(&)
+      end
+      session = Class.new(Hash) {def to_json(*) = except(:sid).to_h.to_json(*)}
+      user = Struct.new(:id, :sid) {def as_json(*) = {id:}}
+      {
+        page.new({items: [1], sid: 'SESSX'}) => [1],
+        SimpleDelegator.new(session.new.merge!(user: 'a', sid: 'SESSX')) => {'user' => 'a'},
+        user.new(1, 'SESSX') => {'id' => 1},
+        Set[user.new(1, 'SESSX')] => [{'id' => 1}],
+      }.each do |object, expected|
+        assert_same(object, @logger.mask(object))
+        assert_equal(expected, JSON.parse(@logger.create_entry(x: object))['x'])
+      end
     end
+
+    # 普通の値は変えない。空の値は行に出さない。
+    def test_mask_keeps_ordinary_values
+      src = {a: 1.5, b: nil, c: '', d: [1, nil, '', [], {}], 'password=PASSX' => 2}
+
+      assert_equal({a: 1.5, d: [1, [], {}], 'password=[FILTERED]' => 2}, @logger.mask(src))
+    end
+
+    # 失敗の行のキーに入れた URI は、伏せた URL で残す。型の名前は、型の `to_s` を使わない。
+    def test_create_entry_keeps_hints_of_failed_lines
+      type = Class.new(Hash) {def self.to_s = 'SESSX'}
+      hash = type.new.merge!(Ginseng::URI.parse('https://u:PASSX@h.example/') => 1)
+      hash[:self] = hash
+      entry = JSON.parse(@logger.create_entry(hash))
+
+      assert_equal(['https://u:[FILTERED]@h.example/', 'self'], entry['keys'])
+      assert_not_equal('SESSX', entry['class'])
+    end
+
+    # `BasicObject` の派生は、`to_s` などを持っていれば、これまでどおり出す。
+    def test_create_entry_keeps_basic_objects_with_to_s
+      object = Class.new(BasicObject) {def to_s = 'visible'}.new
+
+      assert_equal({'x' => 'visible'}, JSON.parse(@logger.create_entry(x: object)))
+    end
+
+    # ⚠ 同じ形に伏せられるキーが並んでも、番号を 1 から数え直さない（個数の 2 乗の時間が掛かる）。
+    def test_mask_numbers_many_colliding_keys
+      hash = Array.new(3000) {|i| ["https://u:p#{i}@h.example/a", i]}.to_h
+      result = Timeout.timeout(2) {@logger.mask(hash)}
+
+      assert_equal(3000, result.size)
+      assert_equal('https://u:[FILTERED]@h.example/a (3000)', result.keys.last)
+    end
+
+    # 展開できないオブジェクトでも、ログを出そうとした側を落とさず、行を残す (#803)。
+    def test_create_entry_survives_objects_json_cannot_hold
+      raising = Class.new {def as_json(*) = raise('PASSX')}.new
+      unimplemented = Class.new {def as_json(*) = raise(NotImplementedError)}.new
+      parent = Struct.new(:child).new
+      parent.child = [parent]
+
+      [raising, unimplemented, parent].each do |object|
+        assert_equal(
+          {'_mask_error' => true, 'class' => 'Hash', 'keys' => ['a', 'x']},
+          JSON.parse(@logger.create_entry(a: 1, x: {y: object})),
+        )
+      end
+      entry = JSON.parse(@logger.create_entry(BasicObject.new))
+
+      assert_equal({'_mask_error' => true, 'class' => 'BasicObject'}, entry)
+    end
+
+    # 循環は 1 周で見つける。⚠ 循環ではない、同じ値の繰り返しは出す。
+    def test_mask_finds_circular_containers_at_once
+      hash = {a: 1}
+      hash[:self] = [hash]
+      same = [1]
+
+      assert_raise(Masking::Containers::CircularError) {@logger.mask(hash)}
+      assert_equal([[1], [1], {a: [1]}], @logger.mask([same, same, {a: same}]))
+    end
+
+    private
 
     # `initialize` の中で出す warn を拾う。
     def create_logger
