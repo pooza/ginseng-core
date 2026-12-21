@@ -155,7 +155,7 @@ module Ginseng
     # arg を delete するためマスクが効かず、シンボルキーが二重に生えたうえで
     # 素の値がログに出ていた (#478)。
     def mask(arg)
-      return mask_value(arg, [])
+      return mask_value(arg, Walk.new)
     end
 
     # 文字列の中に埋まった URL を 1 つずつ mask_url へ通す (#582)。
@@ -197,25 +197,25 @@ module Ginseng
 
     private
 
-    # `mask` の本体。`path` は、いま展開しているオブジェクトの並び（循環を見つけるため。`Objects`）。
-    def mask_value(arg, path)
+    # `mask` の本体。`walk` は、展開したオブジェクトの記録（循環を見つけ、二度展開しないため）。
+    def mask_value(arg, walk)
       case arg
       in Hash
-        return mask_entries(arg, path)
+        return walk.descend {mask_entries(arg, walk)}
       in Array
-        return arg.reject {|v| v.to_s.empty?}.map {|v| mask_value(v, path)}
+        return walk.descend {arg.reject {|v| empty_value?(v)}.map {|v| mask_value(v, walk)}}
       in String
         return mask_fields_in(mask_urls_in(arg))
       in ::Addressable::URI | ::URI::Generic
         return mask_uri(arg)
       in Symbol
         return mask_symbol(arg)
-      in Numeric
+      in Integer | Float | BigDecimal | Rational | Complex
         return mask_number(arg)
       in nil | true | false | Time | Date
         return arg
       else
-        return mask_object(arg, path)
+        return mask_object(arg, walk)
       end
     end
 

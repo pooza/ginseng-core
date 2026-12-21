@@ -80,7 +80,8 @@ module Ginseng
       def add(severity, message = nil, progname = nil)
         severity ||= ::Logger::UNKNOWN
         return true if severity < level
-        message = block_given? ? yield : progname if message.nil?
+        # ⚠ `nil?` を呼ばない。`BasicObject` は持っていない (#803)。
+        message = block_given? ? yield : progname if nil.equal?(message)
         return super(severity, create_entry(message), nil)
       end
 
@@ -99,9 +100,9 @@ module Ginseng
       # `access_token=` が平文で出た。7.0.0 から）。
       def error(message = nil)
         return true unless error?
-        message = yield if message.nil? && block_given?
+        message = yield if nil.equal?(message) && block_given?
         add(::Logger::ERROR, message)
-        return unless message.is_a?(StandardError)
+        return unless StandardError === message # rubocop:disable Style/CaseEquality
         message.backtrace&.each do |entry|
           write_unmasked(::Logger::ERROR, "  #{mask_urls_in(scrub(entry))}")
         end
@@ -185,20 +186,21 @@ module Ginseng
 
       # マスクを通せなかった行。⚠ キー名は mask が元から残す側なので、手掛かりとして添える。
       def mask_error_entry(src)
-        name = ::Kernel.instance_method(:class).bind_call(src).to_s
-        entry = {MASK_ERROR_FIELD => true, class: name}
+        entry = {MASK_ERROR_FIELD => true, class: class_of(src).to_s}
+        # ⚠ `BasicObject` は `is_a?` を持たない。
         entry[:keys] = src.keys.map {|key| error_entry_key(key)} if ::Hash === src # rubocop:disable Style/CaseEquality
         return entry
       end
 
       # ⚠ キーに入れた URL は伏せる (#800)。普通の名前は `mask` を通さない（`mask` 自体が落ちているとき、
       # 手掛かりが消えるため）。どちらでも読めないキーは、型だけを残す。
+      # ⚠ 先に `scrub` する。この行は `create_entry` の最後の網からも出るので、後で直す所が無い。
       def error_entry_key(key)
-        name = key.to_s
+        name = scrub(key.to_s)
         return name if name.match?(/\A[[:word:]. -]*\z/)
-        return scrub(mask(name))
+        return scrub(mask(key.is_a?(::Addressable::URI) || key.is_a?(::URI::Generic) ? key : name))
       rescue StandardError
-        return key.class.to_s
+        return class_of(key).to_s
       end
 
       # 設定の `/logger/level` (#755)。⚠⚠ **読めなくても例外を上げない。** ログの出口が設定の
