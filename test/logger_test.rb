@@ -2013,6 +2013,20 @@ module Ginseng
       assert_false(JSON.parse(@logger.create_entry({key => 1, b: 2})).key?('_mask_error'))
     end
 
+    # 🔴 UTF-16 などの名前でも、伏せる項目は落とす。残すと、JSON にしたときに平文で出る。
+    def test_mask_drops_sensitive_fields_in_other_encodings
+      ['UTF-16LE', 'UTF-16BE', 'UTF-32LE'].each do |encoding|
+        key = 'password'.encode(encoding)
+        [{key => 'SECRETX', b: 2}, {key.to_sym => 'SECRETX', b: 2}, {a: {key => 'SECRETX'}, b: 2}].each do |entry|
+          assert_not_includes(@logger.mask(entry).to_s, 'SECRETX')
+          line = @logger.create_entry(entry)
+
+          assert_not_includes(line, 'SECRETX')
+          assert_equal(2, JSON.parse(line)['b'])
+        end
+      end
+    end
+
     # `BasicObject` の派生は、`to_s` などを持っていれば、これまでどおり出す。
     def test_create_entry_keeps_basic_objects_with_to_s
       object = Class.new(BasicObject) {def to_s = 'visible'}.new

@@ -303,7 +303,8 @@ module Ginseng
     # ⚠ **同じ file の中で非対称だった** — `mask_query_param?` は元から
     # `downcase` している。**片方だけ完全一致**は直し漏れとして読める。
     def mask_field?(key)
-      return mask_fields.include?(key.to_s.downcase)
+      # ⚠ UTF-16 などの名前は、そのままでは一覧（UTF-8）と一致せず、値が平文で残る。
+      return mask_fields.include?(utf8_compatible(key.to_s).downcase)
     end
 
     # ⚠ 設定は既定と**合成**する。**マスクしない方向へは倒さない**
