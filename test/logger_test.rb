@@ -1329,6 +1329,56 @@ module Ginseng
       assert_include(message, '[FILTERED]')
     end
 
+    # 🔴🔴 **URI のオブジェクトも、文字列と同じに伏せる (#800)。** ⚠ 属性に展開されて平文で出ていた。
+    def test_create_entry_masks_uri_objects
+      [
+        'https://user:PASS@example.com/a?token=SECRET&x=1',
+        'https://hooks.slack.com/services/T0/B0/SECRET',
+        'redis://:SECRET@localhost:6379/1',
+        'https://example.com/plain?x=1',
+        'mailto:someone@example.com',
+      ].each do |url|
+        [URI.parse(url), ::URI.parse(url)].each do |uri|
+          {url: uri, nested: {list: [uri]}}.then do |src|
+            expected = @logger.create_entry(url:, nested: {list: [url]})
+
+            assert_equal(expected, @logger.create_entry(src), uri.inspect)
+            assert_not_match(/PASS|SECRET/, expected)
+            # ⚠ 渡した側は変えない。
+            assert_same(uri, src[:url])
+          end
+          assert_equal(@logger.create_entry(url), @logger.create_entry(uri), uri.inspect)
+        end
+      end
+    end
+
+    # ⚠ 空白を含む形（文中の URL とみなすと、空白で切れて後ろが残る）と、`scheme://` で始まらない形。
+    def test_create_entry_masks_irregular_uri_objects
+      password = URI.new(scheme: 'https', user: 'u', password: '1 SECRET', host: 'example.com')
+      query = URI.new(scheme: 'https', host: 'example.com', path: '/', query: 'token=a SECRET')
+      nested = URI.parse('view-source:https://u:SECRET@example.com/?token=SECRET')
+
+      [password, query, nested].each do |uri|
+        entry = @logger.create_entry(url: uri)
+
+        assert_not_match(/SECRET/, entry)
+        assert_match(/example\.com/, entry)
+      end
+    end
+
+    # ⚠ 不正なバイト列を含む URI でも、1 行出て、伏せたまま。
+    def test_create_entry_masks_a_broken_uri_object
+      uri = URI.new(scheme: 'https', host: 'example.com', path: "/\xFF", query: 'token=SECRET')
+      entry = @logger.create_entry(url: uri)
+
+      assert_true(entry.valid_encoding?)
+      assert_not_match(/SECRET/, entry)
+      assert_match(/example\.com/, entry)
+      assert_match(/_encoding_error/, entry)
+      # ⚠⚠ `mask` を直接呼ぶ利用側（Sentry の `before_send`）でも、例外にならない。
+      assert_equal({url: 'https://example.com/??token=[FILTERED]'}, @logger.mask(url: uri))
+    end
+
     def test_create_message_masks_top_level_array
       message = @logger.create_message(['https://example.com/?token=SECRET'])
 
