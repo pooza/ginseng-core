@@ -197,25 +197,20 @@ module Ginseng
 
     private
 
-    # `mask` の本体。`walk` は、展開したオブジェクトの記録（循環を見つけ、二度展開しないため）。
+    # `mask` の本体。`walk` は、辿った値の記録（循環を見つけ、オブジェクトの中を二度辿らないため）。
     def mask_value(arg, walk)
+      return mask_object(arg, walk) if object?(arg, walk)
       case arg
       in Hash
-        return walk.descend {mask_entries(arg, walk)}
+        return walk.container(arg) {mask_entries(arg, walk)}
       in Array
-        return walk.descend {arg.reject {|v| empty_value?(v)}.map {|v| mask_value(v, walk)}}
+        return walk.container(arg) {arg.reject {|v| empty_value?(v)}.map {|v| mask_value(v, walk)}}
       in String
         return mask_fields_in(mask_urls_in(arg))
       in ::Addressable::URI | ::URI::Generic
         return mask_uri(arg)
-      in Symbol
-        return mask_symbol(arg)
-      in Integer | Float | BigDecimal | Rational | Complex
-        return mask_number(arg)
-      in nil | true | false | Time | Date
-        return arg
       else
-        return mask_object(arg, walk)
+        return mask_scalar(arg, walk)
       end
     end
 
