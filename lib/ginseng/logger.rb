@@ -227,10 +227,20 @@ module Ginseng
           # ⚠ ASCII-8BIT は「妥当」だが、非 ASCII を含むと JSON にできない。
           return value.encoding == Encoding::BINARY && !value.ascii_only?
         in ::Addressable::URI | ::URI::Generic
-          return broken?(value.to_s)
+          return broken_uri?(value)
         else
           return false
         end
+      end
+
+      # 🔴 **URI の `to_s` は例外を上げうる (#800)。** 組み立てられない形（スキームが無く、パスの先頭に
+      # `:` がある、など）へ書き換えたものを渡すと、ログを出そうとした側が落ちて行も消える。
+      # ⚠ ここでは「壊れていない」と答え、`create_message` の fail closed（`_mask_error`）に任せる。
+      # ⚠ `scrub` は URI を変えない（同じ例外が上がるため）。不正なバイト列は `Masking#mask` が直す。
+      def broken_uri?(uri)
+        return broken?(uri.to_s)
+      rescue StandardError
+        return false
       end
 
       # 不正なバイト列を `?` へ落とした複製を返す。
@@ -248,8 +258,6 @@ module Ginseng
         in String
           return value.scrub('?') if value.encoding == Encoding::UTF_8
           return value.encode(Encoding::UTF_8, invalid: :replace, undef: :replace, replace: '?')
-        in ::Addressable::URI | ::URI::Generic
-          return scrub(value.to_s)
         else
           return value
         end

@@ -141,7 +141,7 @@ module Ginseng
       return name.strip.downcase
     end
 
-    # ログ出力用にマスクした複製を返す。
+    # ログ出力用にマスクした複製を返す。⚠ URI のオブジェクトは、伏せた文字列になる (#800)。
     #
     # ⚠ 引数は変更しないこと。以前は arg.delete / arg[k]= で入力そのものを
     # 書き換えており、ログに渡しただけで呼び出し元の Hash から mask_fields の
@@ -208,15 +208,15 @@ module Ginseng
     #
     # 🔴 **オブジェクトのまま返さない。** JSON にするとき、Addressable は `password` や `query` の属性に
     # 展開され、標準の URI は `to_s` になる。どちらもマスクを通らず、平文で出ていた。
-    # ⚠ まるごと 1 つの URL なので `mask_url` に通す（空白を含むパスワードやクエリも切らない）。
-    # `scheme://` で始まらない形（`view-source:https://…` など）は、中の URL を探す側へ回す。
+    # ⚠⚠ **`mask_urls_in` と `mask_url` の両方に通す。片方では漏れる。**
+    # - `mask_urls_in`: 中に 2 つ目の URL がある形（`https://h/a https://u:p@k/`・`view-source:https://…`）
+    # - `mask_url`: 空白を含むパスワードやクエリ（文中の URL とみなすと、空白で切れて後ろが残る）
     # ⚠ 不正なバイト列は、正規表現に当てる前に直す。`mask` は `Logger` を通らずに直接呼ばれることがある
     # （Sentry の `before_send`）ので、`create_entry` の手当てだけでは足りない。
     def mask_uri(uri)
       text = utf8_compatible(uri.to_s)
       text = text.scrub('?') unless text.valid_encoding?
-      text = text.match?(URL_PATTERN) ? mask_url(text) : mask_urls_in(text)
-      return mask_fields_in(text)
+      return mask_fields_in(mask_url(mask_urls_in(text)))
     end
 
     # ⚠⚠ **ASCII 非互換なエンコーディングは `include?` の時点で落ちる (#591)。**
