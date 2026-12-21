@@ -25,6 +25,8 @@ module Ginseng
     # ⚠ 文字列の中の `key=value` と URL の userinfo も別ファイル (#661)。形は `UrlPath` と同じ。
     include TextFields
     include UrlAuthority
+    # ⚠ Hash・配列・文字列・URI 以外の値と、Hash のキーも別ファイル (#800)。形は `UrlPath` と同じ。
+    include Objects
 
     FILTERED = '[FILTERED]'
 
@@ -141,7 +143,10 @@ module Ginseng
       return name.strip.downcase
     end
 
-    # ログ出力用にマスクした複製を返す。⚠ URI のオブジェクトは、伏せた文字列になる (#800)。
+    # ログ出力用にマスクした複製を返す。
+    #
+    # ⚠ URI のオブジェクトは、伏せた文字列になる。`Set`・`Struct`・任意のオブジェクトなどは、JSON にしたときと
+    # 同じ形の Hash・配列・文字列に展開してから伏せる (#800)。
     #
     # ⚠ 引数は変更しないこと。以前は arg.delete / arg[k]= で入力そのものを
     # 書き換えており、ログに渡しただけで呼び出し元の Hash から mask_fields の
@@ -150,19 +155,7 @@ module Ginseng
     # arg を delete するためマスクが効かず、シンボルキーが二重に生えたうえで
     # 素の値がログに出ていた (#478)。
     def mask(arg)
-      case arg
-      in Hash
-        entries = arg.symbolize_keys.reject {|k, v| v.to_s.empty? || mask_field?(k)}
-        return entries.transform_values {|v| mask(v)}
-      in Array
-        return arg.reject {|v| v.to_s.empty?}.map {|v| mask(v)}
-      in String
-        return mask_fields_in(mask_urls_in(arg))
-      in ::Addressable::URI | ::URI::Generic
-        return mask_uri(arg)
-      else
-        return arg
-      end
+      return mask_value(arg, [])
     end
 
     # 文字列の中に埋まった URL を 1 つずつ mask_url へ通す (#582)。
@@ -203,6 +196,28 @@ module Ginseng
     end
 
     private
+
+    # `mask` の本体。`path` は、いま展開しているオブジェクトの並び（循環を見つけるため。`Objects`）。
+    def mask_value(arg, path)
+      case arg
+      in Hash
+        return mask_entries(arg, path)
+      in Array
+        return arg.reject {|v| v.to_s.empty?}.map {|v| mask_value(v, path)}
+      in String
+        return mask_fields_in(mask_urls_in(arg))
+      in ::Addressable::URI | ::URI::Generic
+        return mask_uri(arg)
+      in Symbol
+        return mask_symbol(arg)
+      in Numeric
+        return mask_number(arg)
+      in nil | true | false | Time | Date
+        return arg
+      else
+        return mask_object(arg, path)
+      end
+    end
 
     # URI のオブジェクトを、伏せた文字列にする (#800)。
     #
