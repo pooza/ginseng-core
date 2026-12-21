@@ -2037,6 +2037,42 @@ module Ginseng
       assert_equal(array, @logger.mask(array))
     end
 
+    # 深すぎて止めた値も、もっと浅い所にあれば出す。並び順で結果を変えない。
+    def test_create_entry_keeps_shallow_values_shared_with_deep_ones
+      type = Struct.new(:next)
+      leaf = type.new('visible')
+      chain = 150.times.each_with_object([leaf]) {|_, nodes| nodes.push(type.new(nodes.last))}
+      [[chain.last, leaf], [leaf, chain.last], chain, chain.reverse].each do |src|
+        entry = JSON.parse(@logger.create_entry(x: src))['x']
+
+        assert_equal({'next' => 'visible'}, entry[src.index {|v| v.equal?(leaf)}])
+        assert_match(/\A\[UNMASKABLE /, entry[src.index {|v| v.equal?(chain.last)}])
+        # どの値も、1 つだけで渡したときと同じ結果になる。
+        alone = src.map {|v| JSON.parse(@logger.create_entry(x: [v])).dig('x', 0)}
+
+        assert_equal(alone, entry)
+      end
+    end
+
+    # 無作為のつながりでも、並び順や一緒に渡した値で結果を変えない。
+    # ⚠ 深さで失敗した値の覚え方は、手で選んだ形では間違いを見つけられなかった (#805)。
+    def test_mask_does_not_depend_on_siblings
+      random = Random.new(1)
+      type = Struct.new(:id, :links)
+      walk = ->(v) {@logger.send(:mask_value, v, Masking::Walk.new(max_depth: 14))}
+      500.times do
+        nodes = Array.new(12) {|i| type.new(i)}
+        cyclic = random.rand < 0.4
+        nodes.each_with_index do |node, i|
+          near = cyclic ? nodes : nodes[[i - 3, 0].max...i]
+          node.links = near.sample(random.rand(3), random:)
+        end
+        src = nodes.shuffle(random:)
+
+        assert_equal(src.map {|v| walk.call([v]).first}, walk.call(src))
+      end
+    end
+
     # 空の要素は配列と同じく出さない。⚠ `Struct` などは中身を持つので、`to_s` が空でも出す
     # （`to_s` を呼ぶと中身全体の `inspect` になり、段ごとに繰り返すと桁違いに遅い）。
     def test_create_entry_drops_empty_elements
