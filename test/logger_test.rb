@@ -1988,6 +1988,31 @@ module Ginseng
       assert_not_equal('SESSX', entry['class'])
     end
 
+    # 🔴 `transform_keys` を引数なしで上書きしている Hash の派生（`Sinatra::IndifferentHash` など）でも、行を残す。
+    def test_create_entry_keeps_hash_subclasses
+      type = Class.new(Hash) do
+        def transform_keys = block_given? ? super : self
+        def symbolize_keys = self
+        def reject(&) = dup.tap {|v| v.reject!(&)}
+        def transform_values(&) = dup.tap {|v| v.transform_values!(&)}
+      end
+      params = type.new.merge!('status' => 'hello', 'token' => 'SECRETX', 1 => 2)
+
+      assert_equal({'status' => 'hello', '1' => 2}, JSON.parse(@logger.create_entry(params:))['params'])
+      params['https://u:PASSX@h.example/'] = {'id' => 1}
+      expected = {'status' => 'hello', '1' => 2, 'https://u:[FILTERED]@h.example/' => {'id' => 1}}
+
+      assert_equal(expected, JSON.parse(@logger.create_entry(params:))['params'])
+    end
+
+    # ASCII と互換の無い文字コードのキーでも、例外を上げない。
+    def test_mask_survives_utf16_keys
+      key = 'name'.encode('UTF-16LE')
+
+      assert_equal([1, 2], @logger.mask({key => 1, b: 2}).values)
+      assert_false(JSON.parse(@logger.create_entry({key => 1, b: 2})).key?('_mask_error'))
+    end
+
     # `BasicObject` の派生は、`to_s` などを持っていれば、これまでどおり出す。
     def test_create_entry_keeps_basic_objects_with_to_s
       object = Class.new(BasicObject) {def to_s = 'visible'}.new
