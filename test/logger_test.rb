@@ -1912,6 +1912,20 @@ module Ginseng
       end
     end
 
+    # 番号を付けたキーや、伏せた形そのもののキーと重なっても、値を消さない。
+    def test_create_entry_keeps_all_values_of_colliding_keys
+      [
+        ['https://u:one@h.example/a (2)', 'https://u:two@h.example/a', 'https://u:three@h.example/a'],
+        ['https://u:two@h.example/a', 'https://u:three@h.example/a', 'https://u:one@h.example/a (2)'],
+        ['https://u:[FILTERED]@h.example/a', 'https://u:two@h.example/a'],
+        ['https://u:two@h.example/a', 'https://u:[FILTERED]@h.example/a'],
+      ].each do |keys|
+        entry = JSON.parse(@logger.create_entry(keys.each_with_index.to_h))
+
+        assert_equal(keys.each_index.to_a, entry.values)
+      end
+    end
+
     # URI のキーは、文中の URL とみなさず全体で伏せる（空白で切ると、パスワードの後ろが残る）。
     def test_create_entry_masks_uri_keys_as_a_whole
       uri = Ginseng::URI.new(scheme: 'https', host: 'h.example', path: '/', query: 'token=a SECRETX')

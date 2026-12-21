@@ -72,14 +72,16 @@ module Ginseng
         return masked == key.to_s ? key : masked
       end
 
-      # ⚠ 伏せた結果が同じになるキー（パスワードだけ違う URL など）は、番号を付けて両方残す。
+      # ⚠ 伏せた結果が同じになるキー（パスワードだけ違う URL など）は、番号を付けて全部残す。
+      # ⚠ 重なりは JSON に出る文字で見る（シンボルと文字列は別のキーでも、出ると同じになる）。
       def mask_entries(arg, path)
-        counts = Hash.new(1)
         entries = arg.symbolize_keys.reject {|k, v| v.to_s.empty? || mask_field?(k)}
-        return entries.each_with_object({}) do |(k, v), result|
-          key = mask_key(k)
-          key = "#{key} (#{counts[key] += 1})" if result.key?(key)
-          result[key] = mask_value(v, path)
+        names = Set[]
+        counts = Hash.new(1)
+        return entries.to_h do |k, v|
+          base = key = mask_key(k)
+          key = "#{base} (#{counts[base.to_s] += 1})" until names.add?(key.to_s)
+          [key, mask_value(v, path)]
         end
       end
     end
