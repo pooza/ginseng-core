@@ -1,6 +1,6 @@
 # frozen_string_literal: true
 
-require 'open3'
+require 'timeout'
 
 module Ginseng
   class Daemon
@@ -53,6 +53,10 @@ module Ginseng
       IDENTITY_READ_ATTEMPTS = 3
       IDENTITY_READ_INTERVAL = 0.01
 
+      # `ps` を待つ上限（秒）(#699)。
+      # ⚠ 短くしすぎない — 超えると `start` も `stop` も「確かめられない」で止まる。普段は数十ミリ秒で返る。
+      PS_TIMEOUT = 5
+
       # うちの常駐のコマンド行に一致する `Regexp`。⚠ **利用側の宣言点。** nil なら見ない。
       #
       # 🔴🔴 **常駐が取りうる姿を全部挙げること。** 挙げ漏らした姿は「他人」になり、
@@ -96,7 +100,7 @@ module Ginseng
       # ⚠⚠ **分からないときは false（＝うちの常駐として扱う）へ倒す。** 🔴 true と誤ると
       # `start` が pid ファイルを奪って 2 本目を立てる。「起動しない」は外から見えるが、
       # **二重起動は黙って進む**ので、迷ったら従来どおりの側に置く。
-      # ⚠ 分からない場合 = コマンド行が取れない（`ps` が無い・失敗した・空を返した・
+      # ⚠ 分からない場合 = コマンド行が取れない（`ps` が無い・失敗した・返らない・空を返した・
       # `[プロセス名]` だけを返した → `UNREADABLE_COMMAND_LINE`）／
       # 宣言が読めない（`process_pattern` が例外を上げた・`Regexp` でないものを返した）。
       #
@@ -163,7 +167,8 @@ module Ginseng
       #
       # ⚠ **読めないときは数回だけ読み直す (#756)。** `exec` の最中の空白（1〜2 ms）は
       # すぐ抜けるので、そこで止める側が「確かめられない」と止まらないようにする。
-      # ⚠ ゾンビ・kernel thread・`ps` の失敗などは読み直しても変わらない。
+      # ⚠ ゾンビと kernel thread は読み直しても変わらない。
+      # ⚠ `ps` が返らない・失敗したときは、例外で抜けて読み直さない（待つのは 1 回の `PS_TIMEOUT` まで）。
       def readable_command_line(found)
         line = ''
         IDENTITY_READ_ATTEMPTS.times do |i|
@@ -192,11 +197,78 @@ module Ginseng
       # ⚠ **`/proc` ではなく `ps` を使う。** FreeBSD では `/proc` が既定でマウントされて
       # いない。⚠ `-ww` は幅で切られないようにするため — 🔴 **切られるとパターンの後半が
       # 落ち、うちの常駐を他人と誤る**。
+      #
+      # 🔴 **`ps` の失敗を、空のコマンド行と混ぜない (#699)。** `ps` は居ない番号にも非 0 を返すので、
+      # 生死を訊き直して分ける。生きているのに失敗したなら例外 → `read_identity_state` が error を残し、
+      # 「分からない」にする。
       def process_command_line(found)
-        out, status = Open3.capture2('ps', '-ww', '-o', 'command=', '-p', found.to_s,
-          err: File::NULL)
-        return '' unless status.success?
-        return out.strip
+        out, status = run_ps(found)
+        return out.strip if status.success?
+        return '' if Process.alive_state(found) == :dead
+        reason = status.signaled? ? "signal #{status.termsig}" : "exit #{status.exitstatus}"
+        raise "ps failed (#{reason})"
+      end
+
+      # `ps` の出力と終了状態。`ps_timeout` までに終わらなければ、止めて `Timeout::Error`。
+      #
+      # 🔴 **`Timeout.timeout { Open3.capture2(...) }` にしない (#699)。** 後始末が `ps` の終了を待つので、
+      # 締切が効かない（#684 と同じ形）。
+      # ⚠ `CommandLine#exec(timeout:)` も使わない — 1 回ごとにログを 1 行残し、番人のプロセスも増える。
+      def run_ps(found)
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + ps_timeout
+        reader, writer = IO.pipe
+        child = Process.spawn('ps', '-ww', '-o', 'command=', '-p', found.to_s,
+          in: File::NULL, out: writer, err: File::NULL)
+        writer.close
+        out = read_ps(reader, deadline)
+        status = wait_ps(child, deadline)
+        child = nil
+        return out, status
+      ensure
+        [reader, writer].each {|io| io&.close}
+        abandon_ps(child) if child
+      end
+
+      def ps_timeout
+        return PS_TIMEOUT
+      end
+
+      # ⚠ ラベルは `Open3.capture2` と同じ（BINARY のままだと、非 ASCII を含むパターンの照合が落ちる）。
+      def read_ps(reader, deadline)
+        out = +''
+        loop do
+          raise_ps_timeout! unless reader.wait_readable(ps_remaining(deadline))
+          out << reader.readpartial(4096)
+        rescue EOFError
+          return out.force_encoding(Encoding.default_external)
+        end
+      end
+
+      def wait_ps(child, deadline)
+        loop do
+          _, status = Process.wait2(child, Process::WNOHANG)
+          return status if status
+          raise_ps_timeout! unless ps_remaining(deadline).positive?
+          sleep(0.001)
+        end
+      end
+
+      # ⚠ まだ自分の子だと確かめてから送る。横取りされて回収済み（`ECHILD`）なら、番号は別人かもしれない。
+      # ⚠ 回収は待たない — ディスク待ちの `ps` は KILL でもすぐには終わらない。
+      def abandon_ps(child)
+        return if Process.wait2(child, Process::WNOHANG)
+        Process.kill('KILL', child)
+        Process.detach(child)
+      rescue Errno::ECHILD, Errno::ESRCH
+        nil
+      end
+
+      def ps_remaining(deadline)
+        return [deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC), 0].max
+      end
+
+      def raise_ps_timeout!
+        raise Timeout::Error, "ps did not finish in #{ps_timeout}s"
       end
     end
   end
