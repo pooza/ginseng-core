@@ -55,16 +55,25 @@ module Ginseng
 
       def mask_entries(arg, path)
         entries = arg.symbolize_keys.reject {|k, v| empty_value?(v) || mask_field?(k)}
-        names = mask_keys(entries.keys)
-        return entries.transform_values {|v| mask_value(v, path)}.transform_keys(names)
+        names = mask_keys(entries)
+        values = entries.transform_values {|v| mask_value(v, path)}
+        return values unless names
+        # 🔴 `transform_keys(names)` を使わない。`Sinatra::IndifferentHash`・`Hashie::Mash`・`Rack::Headers`
+        # は引数を取らない形で上書きしており、例外になって行の中身が全部消える（リリース前レビューの赤）。
+        return values.each_with_object({}) {|(k, v), result| result[names.fetch(k, k)] = v}
       end
 
       # 伏せるもののあるキーだけの、元のキー => 伏せたキー。キーに入れた URL も伏せるため (#800)。
       # ⚠ 伏せた結果が同じになるキー（パスワードだけ違う URL など）は、番号を付けて全部残す。
-      def mask_keys(keys)
-        masked = keys.to_h {|k| [k, mask_key(k)]}.reject {|k, name| name.equal?(k)}
-        return masked if masked.empty?
-        names = keys.reject {|k| masked.key?(k)}.to_set(&:to_s)
+      # ⚠ 無ければ nil。普通の行はここで終わるので、何も作らない。
+      def mask_keys(entries)
+        masked = nil
+        entries.each_key do |key|
+          name = mask_key(key)
+          (masked ||= {})[key] = name unless name.equal?(key)
+        end
+        return nil unless masked
+        names = entries.keys.reject {|k| masked.key?(k)}.to_set(&:to_s)
         counts = Hash.new(1)
         return masked.transform_values do |base|
           name = base
@@ -75,10 +84,12 @@ module Ginseng
 
       def mask_key(key)
         # ⚠ 普通の名前のキーで、毎行の負荷を増やさない。`=` も `:` も無ければ、伏せるものは無い。
-        return key if key.is_a?(Symbol) && !key.name.include?('=') && !key.name.include?(':')
+        # ⚠ UTF-16 などの名前に `include?` を使うと例外になるので、先に ASCII かを見る。
+        return key if key.is_a?(Integer)
+        return key if key.is_a?(Symbol) && key.name.ascii_only? && !key.name.match?(/[=:]/)
         uri = key.is_a?(::Addressable::URI) || key.is_a?(::URI::Generic)
         masked = uri ? mask_uri(key) : mask(key.to_s)
-        return masked == key.to_s ? key : masked
+        return masked == utf8_compatible(key.to_s) ? key : masked
       end
 
       # 行に出さない空の値。⚠ 素の Hash・配列では `to_s` を呼ばない。中身全体の文字列を段ごとに作ることになる。
