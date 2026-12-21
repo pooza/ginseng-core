@@ -893,7 +893,7 @@ module Ginseng
       ['exec sleep 60', 'exec >&-; exec sleep 60'].each do |body|
         with_fake_ps(body) do |dir|
           daemon = identified(/exp_daemon/, nil)
-          daemon.define_singleton_method(:ps_timeout) {0.5}
+          daemon.define_singleton_method(:ps_timeout) {1}
           File.write(daemon.pid_file, Process.pid.to_s)
           started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
@@ -927,6 +927,32 @@ module Ginseng
         assert_empty(daemon.logs)
         assert_equal(5, daemon.send(:ps_timeout))
       end
+    end
+
+    # 🔴🔴 **`ps` の出力を最後まで読む (#699)。** ⚠⚠ 途中で切ると、本物を他人と答える
+    # （`start` が 2 本目を立てる）。⚠ ラベルも見る — BINARY だと非 ASCII のパターンで落ちる。
+    def test_process_command_line_reads_ps_to_the_end
+      with_fake_ps('printf "ruby bin/"; sleep 0.3; echo "exp_daemon.rb start"') do
+        line = create.send(:process_command_line, Process.pid)
+
+        assert_equal('ruby bin/exp_daemon.rb start', line)
+        assert_equal(Encoding.default_external, line.encoding)
+      end
+    end
+
+    # ⚠ 途切れずに出し続ける `ps` でも、締切で抜ける。
+    def test_read_ps_gives_up_on_endless_output
+      reads = 0
+      reader = Object.new
+      reader.define_singleton_method(:wait_readable) {|_timeout| self}
+      reader.define_singleton_method(:readpartial) do |_size|
+        raise EOFError if (reads += 1) > 1000
+        sleep(0.001)
+        'x'
+      end
+      deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 0.05
+
+      assert_raise(Timeout::Error) {create.send(:read_ps, reader, deadline)}
     end
 
     # 🔴 **`ps` の失敗を黙って通さない (#699)。** ⚠ 居ない番号の非 0 は失敗に数えない。

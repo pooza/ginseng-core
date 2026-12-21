@@ -53,9 +53,10 @@ module Ginseng
       IDENTITY_READ_ATTEMPTS = 3
       IDENTITY_READ_INTERVAL = 0.01
 
-      # `ps` を待つ上限（秒）(#699)。
+      # `ps` 1 回を待つ上限（秒）(#699)。⚠ `restart` は 2 回訊くので、合計はその倍になりうる。
       # ⚠ 短くしすぎない — 超えると `start` も `stop` も「確かめられない」で止まる。普段は数十ミリ秒で返る。
       PS_TIMEOUT = 5
+      private_constant :PS_TIMEOUT
 
       # うちの常駐のコマンド行に一致する `Regexp`。⚠ **利用側の宣言点。** nil なら見ない。
       #
@@ -202,7 +203,7 @@ module Ginseng
       # 生死を訊き直して分ける。生きているのに失敗したなら例外 → `read_identity_state` が error を残し、
       # 「分からない」にする。
       def process_command_line(found)
-        out, status = run_ps(found)
+        out, status = capture_ps(found)
         return out.strip if status.success?
         return '' if Process.alive_state(found) == :dead
         reason = status.signaled? ? "signal #{status.termsig}" : "exit #{status.exitstatus}"
@@ -214,7 +215,7 @@ module Ginseng
       # 🔴 **`Timeout.timeout { Open3.capture2(...) }` にしない (#699)。** 後始末が `ps` の終了を待つので、
       # 締切が効かない（#684 と同じ形）。
       # ⚠ `CommandLine#exec(timeout:)` も使わない — 1 回ごとにログを 1 行残し、番人のプロセスも増える。
-      def run_ps(found)
+      def capture_ps(found)
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + ps_timeout
         reader, writer = IO.pipe
         child = Process.spawn('ps', '-ww', '-o', 'command=', '-p', found.to_s,
@@ -229,14 +230,17 @@ module Ginseng
         abandon_ps(child) if child
       end
 
+      # ⚠ テストのための継ぎ目。
       def ps_timeout
         return PS_TIMEOUT
       end
 
       # ⚠ ラベルは `Open3.capture2` と同じ（BINARY のままだと、非 ASCII を含むパターンの照合が落ちる）。
+      # ⚠ 締切は毎回見る — 途切れずに出し続ける相手では、`wait_readable` が待たずに真を返し続ける。
       def read_ps(reader, deadline)
         out = +''
         loop do
+          raise_ps_timeout! unless ps_remaining(deadline).positive?
           raise_ps_timeout! unless reader.wait_readable(ps_remaining(deadline))
           out << reader.readpartial(4096)
         rescue EOFError
@@ -254,6 +258,8 @@ module Ginseng
       end
 
       # ⚠ まだ自分の子だと確かめてから送る。横取りされて回収済み（`ECHILD`）なら、番号は別人かもしれない。
+      # 🔴 確かめてから送るまでの隙間は残る。ホストが `SIGCHLD` を無視しているか、別のスレッドが
+      # `Process.wait(-1)` を回していて、その間に `ps` が終わり、番号が再利用されたときだけ誤爆する。
       # ⚠ 回収は待たない — ディスク待ちの `ps` は KILL でもすぐには終わらない。
       def abandon_ps(child)
         return if Process.wait2(child, Process::WNOHANG)
