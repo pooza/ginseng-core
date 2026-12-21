@@ -31,6 +31,8 @@ module Ginseng
 
       def mask_value(arg, path)
         case arg
+        in ::Ginseng::Config
+          return arg.as_json
         in Hash
           return descend(arg, path) {mask_entries(arg, path)}
         in Array

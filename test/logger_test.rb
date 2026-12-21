@@ -2027,6 +2027,37 @@ module Ginseng
       end
     end
 
+    # 🔴 `Config` のキーの形（`/crypt/password`）でも、伏せる項目は落とす (#806)。
+    def test_mask_drops_sensitive_fields_in_config_keys
+      ['/crypt/password', :'/a/b/Token', '/password', '/crypt/password/'].each do |key|
+        assert_equal({b: 2}, @logger.mask({key => 'SECRETX', b: 2}), key.to_s)
+      end
+      [:/, :'/password/length', :'/a/passwords', :'a/password'].each do |key|
+        assert_equal({key => 1}, @logger.mask({key => 1}), key.to_s)
+      end
+    end
+
+    # 🔴 設定と、設定を抱えたオブジェクトは、中身を出さない (#806)。
+    def test_create_entry_hides_config
+      config = Config.instance
+      config['/test/dsn'] = 'SECRETX'
+      name = config.class.to_s
+
+      assert_equal(name, @logger.mask(config))
+      [config, @logger, HTTP.new, Set[config], [config], Struct.new(:c).new(config), SimpleDelegator.new(config)].each do |value|
+        [value, {x: value}, {x: value, b: "\xFF"}].each do |entry|
+          line = @logger.create_entry(entry)
+
+          assert_not_includes(line, 'SECRETX', value.class.to_s)
+          assert_not_includes(line, '_mask_error', value.class.to_s)
+        end
+      end
+
+      assert_equal({'x' => name}, JSON.parse(@logger.create_entry(x: config)))
+    ensure
+      Config.instance.delete('/test/dsn')
+    end
+
     # `BasicObject` の派生は、`to_s` などを持っていれば、これまでどおり出す。
     def test_create_entry_keeps_basic_objects_with_to_s
       object = Class.new(BasicObject) {def to_s = 'visible'}.new

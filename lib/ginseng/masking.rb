@@ -304,7 +304,11 @@ module Ginseng
     # `downcase` している。**片方だけ完全一致**は直し漏れとして読める。
     def mask_field?(key)
       # ⚠ UTF-16 などの名前は、そのままでは一覧（UTF-8）と一致せず、値が平文で残る。
-      return mask_fields.include?(utf8_compatible(key.to_s).downcase)
+      name = utf8_compatible(key.to_s).downcase
+      return true if mask_fields.include?(name)
+      # 🔴 `Config` のキーは `/crypt/password` の形なので、最後の部分も見る (#806)。
+      # ⚠ `/` で始まる名前だけ。URL のキーはここで落とさず、`mask_key` が伏せる。
+      return name.start_with?('/') && mask_fields.include?(name.split('/').last)
     end
 
     # ⚠ 設定は既定と**合成**する。**マスクしない方向へは倒さない**
