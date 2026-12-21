@@ -1337,15 +1337,17 @@ module Ginseng
         'redis://:SECRET@localhost:6379/1',
         'https://example.com/plain?x=1',
         'mailto:someone@example.com',
+        '/relative?token=SECRET',
       ].each do |url|
-        [URI.parse(url), ::URI.parse(url)].each do |uri|
+        [URI, ::Addressable::URI, ::URI].each do |klass|
+          uri = klass.parse(url)
           {url: uri, nested: {list: [uri]}}.then do |src|
             expected = @logger.create_entry(url:, nested: {list: [url]})
 
             assert_equal(expected, @logger.create_entry(src), uri.inspect)
             assert_not_match(/PASS|SECRET/, expected)
             # ⚠ 渡した側は変えない。
-            assert_same(uri, src[:url])
+            assert_equal(url, uri.to_s)
           end
           assert_equal(@logger.create_entry(url), @logger.create_entry(uri), uri.inspect)
         end
@@ -1358,7 +1360,10 @@ module Ginseng
       query = URI.new(scheme: 'https', host: 'example.com', path: '/', query: 'token=a SECRET')
       nested = URI.parse('view-source:https://u:SECRET@example.com/?token=SECRET')
 
-      [password, query, nested].each do |uri|
+      # ⚠ 中に 2 つ目の URL がある形。
+      double = URI.new(scheme: 'https', host: 'example.com', path: '/a https://u:SECRET@example.net/')
+
+      [password, query, nested, double, ::URI.parse("https://example.com/'https://u:SECRET@example.net/")].each do |uri|
         entry = @logger.create_entry(url: uri)
 
         assert_not_match(/SECRET/, entry)
@@ -1377,6 +1382,23 @@ module Ginseng
       assert_match(/_encoding_error/, entry)
       # ⚠⚠ `mask` を直接呼ぶ利用側（Sentry の `before_send`）でも、例外にならない。
       assert_equal({url: 'https://example.com/??token=[FILTERED]'}, @logger.mask(url: uri))
+    end
+
+    # 🔴🔴 **`to_s` が例外を上げる URI でも、ログを出そうとした側を落とさない (#518 / #800)。**
+    # ⚠ 例外の文言にはパスの平文が入る。
+    def test_create_entry_survives_a_uri_that_cannot_be_assembled
+      uri = URI.new
+      uri.path = '1:SECRET'
+
+      assert_raise(::Addressable::URI::InvalidURIError) {uri.to_s}
+      [{url: uri}, {error: StandardError.new('x'), url: uri}, {list: [{url: uri}]}, uri, [uri],
+        {url: uri, text: "\xFF"}].each do |src|
+        entry = JSON.parse(@logger.create_entry(src))
+
+        assert_true(entry['_mask_error'], src.class)
+        assert_not_match(/SECRET/, entry.to_s)
+        assert_equal(src.keys.map(&:to_s), entry['keys']) if src.is_a?(Hash)
+      end
     end
 
     def test_create_message_masks_top_level_array
