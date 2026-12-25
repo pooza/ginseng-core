@@ -23,7 +23,7 @@ rubygems.org には無いので、`Gemfile` で GitHub のタグを指定して�
 gem 'ginseng-core', github: 'pooza/ginseng-core', tag: 'vX.Y.Z', require: 'ginseng'
 ```
 
-Ruby 3.4 以上が必要です。
+Ruby 3.3 以上が必要です。
 
 ## 使い方
 
