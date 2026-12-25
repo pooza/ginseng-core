@@ -144,7 +144,6 @@ module Ginseng
       end
 
       # 送ってよい先かを、送る前に見る。接続先を固定するなら、その IP アドレスを返す。
-      # ⚠ `request_hop` と `HTTP#mkcol` の両方が通る。
       def approve_hop(method, uri, log_uri, validator)
         # ⚠ 送れない URL は、ログのマスクが伏せられない形がある（`mailto:XYZ`）。拒否の行にも効かせる。
         log_uri = uri_origin(uri.to_s) unless sendable?(uri)

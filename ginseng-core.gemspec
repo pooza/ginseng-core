@@ -45,7 +45,6 @@ Gem::Specification.new do |spec|
   # `>=6.0.2,<6.0.4`）。⚠ 低い系列の修正版を床にすると高い系列の未修正版が入る。
   spec.add_dependency 'erb', '>=6.0.4' # CVE-2026-41316
   spec.add_dependency 'etc'
-  spec.add_dependency 'facets'
   # 🔴 **上限の由来が記録されていない (#615)。** 2022-12-30 の `322381f`（#420、
   # 件名 `fileutils 1.7` だけで本文なし）が `~>1.6.0` から移しただけで、
   # **事故なのか単に当時の版へ追随しただけなのかが分からない**。⚠⚠ **分から

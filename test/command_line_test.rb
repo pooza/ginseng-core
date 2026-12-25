@@ -446,6 +446,27 @@ module Ginseng
       end
     end
 
+    # 壁時計が巻き戻っても、所要時間は負にならない (#667)。
+    def test_logged_seconds_do_not_follow_the_wall_clock
+      logger = Recorder.new
+      @command.instance_variable_set(:@logger, logger)
+      @command.args = ['true']
+      clock = Time.now
+      Time.singleton_class.alias_method(:original_now, :now)
+      Time.define_singleton_method(:now) {clock -= 60}
+      @command.exec
+      @command.exec_system
+      seconds = logger.logs.map {|v| v.last[:seconds]}
+
+      assert_equal(2, seconds.count)
+      seconds.each {|v| assert_operator(v, :>=, 0)}
+    ensure
+      if Time.singleton_class.method_defined?(:original_now)
+        Time.singleton_class.alias_method(:now, :original_now)
+        Time.singleton_class.remove_method(:original_now)
+      end
+    end
+
     # 🔴 **締切の時点で戻り、子を残さない**（pooza/mulukhiya-toot-proxy#4794）。
     # ⚠⚠ 以前は子が終わるまで例外が上がらなかった（`sleep 30` なら 30 秒後）。
     def test_exec_timeout_kills_the_child
