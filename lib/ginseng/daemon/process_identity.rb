@@ -22,12 +22,14 @@ module Ginseng
     #     return Regexp.union(
     #       launcher_pattern('puma_daemon.rb'),                   # 起動スクリプトのまま
     #       exec_pattern('puma', '--config', puma_config_path),   # exec した直後
-    #       /\Apuma [\d.]+ \(.*\) \[#{Regexp.escape(app_tag)}\]/, # puma が書き換えたあと
+    #       /\bpuma [\d.]+ \(.*\) \[#{Regexp.escape(app_tag)}\]/, # puma が書き換えたあと
     #     )
     #   end
     #
     # ⚠ `puma_config_path` / `app_tag` は利用側のメソッド（gem には無い）。3 つ目の形は
     # 常駐ごとに違うので、**動いている常駐の `ps -ww -o command= -p <pid>` を見て書く**。
+    # 🔴 **行頭に錨を打たない (#699)。** FreeBSD では、書き換えた名前の前後に `ruby: ` と ` (ruby)` が
+    # 付く（実測: `ruby: puma 8.2.0 (tcp://…) [app] (ruby)`）。`\Apuma` は本物を他人と答える。
     #
     # ⚠⚠ **見抜けるのは、こちらから触れる番号だけ**（同じユーザーのプロセス。root なら
     # 全部）。触れない番号（`EPERM`。別ユーザーのプロセスが引いた場合）は従来どおり
@@ -44,7 +46,8 @@ module Ginseng
       # 「分からない」にしていると、**起動中の本物を他人と答える** — そこへ `stop` が重なると
       # TERM を送らずに pid ファイルを消し、`start` が重なると 2 本目が立つ（実測）。
       # ⚠⚠ **利用側のパターンでは塞げない**（`[ruby]` は「うちの常駐」の姿として書けない）。
-      # ⚠ ゾンビ（`<defunct>`）と kernel thread もこの形。起動の側はどちらも「分からない」＝
+      # ⚠ ゾンビ（`<defunct>`）と kernel thread もこの形（FreeBSD のゾンビは `<defunct>` だけで、
+      # この形に当たらず他人と答える。死んでいるので、奪っても害は無い。#699）。起動の側はどちらも「分からない」＝
       # 従来どおり生きている扱いへ倒す。⚠ 止める側は、kernel thread は「確かめられない」で
       # 止まり、ゾンビは送って片付ける（TERM が効かず番号も再利用されないので害が無い）(#756)。
       UNREADABLE_COMMAND_LINE = /\A\[[^\]]*\](?: <defunct>)?\z/
@@ -56,7 +59,11 @@ module Ginseng
       # `ps` 1 回を待つ上限（秒）(#699)。⚠ `restart` は 2 回訊くので、合計はその倍になりうる。
       # ⚠ 短くしすぎない — 超えると `start` も `stop` も「確かめられない」で止まる。普段は数十ミリ秒で返る。
       PS_TIMEOUT = 5
-      private_constant :PS_TIMEOUT
+
+      # `ps` に渡すロケール (#699)。叩く側のロケールに任せると、非 ASCII の引数の見え方が変わり、
+      # 本物を他人と答える（実測: `C` では Linux が `?`、FreeBSD が `\M-c\M^B…` にする）。
+      PS_ENV = {'LC_ALL' => 'C.UTF-8'}.freeze
+      private_constant :PS_TIMEOUT, :PS_ENV
 
       # うちの常駐のコマンド行に一致する `Regexp`。⚠ **利用側の宣言点。** nil なら見ない。
       #
@@ -67,12 +74,15 @@ module Ginseng
       # （puma / sidekiq は書き換える）。⚠ `launcher_pattern` / `exec_pattern` が使える。
       # ⚠ **部分一致を広く取らないこと** — 他人を「うちの常駐」と答えると、従来どおり
       # 「already running」で起動せず、`stop` はそこへ TERM を送る。
-      # ⚠⚠ **パターンは ASCII の範囲で書く。** `ps` はロケールが UTF-8 でないと非 ASCII の
-      # バイトを `?` に置き換えるので、**叩く側のロケールで答えが変わる**（systemd の既定は
-      # ロケール無し）。⚠ 書き換えられるプロセス名の可変部（sidekiq の `[0 of 5 busy]`）にも
+      # ⚠ 非 ASCII の文字は UTF-8 で書けば当たる（`ps` は UTF-8 のロケールで呼ぶ。#699）。
+      # ⚠⚠ **空白以外の制御文字とバックスラッシュは避ける** — FreeBSD の `ps` は `\011` や `\\` に
+      # 書き換える。同じく FreeBSD では、`-ww` でも 2048 バイトで切れる（15.2 で実測）。
+      # ⚠ 書き換えられるプロセス名の可変部（sidekiq の `[0 of 5 busy]`）には
       # 錨を打たない — 書き換えの途中の姿が見えることがある。
       # 🔴 **`Regexp` を返すこと。** 文字列を返すと「分からない」扱いになり、身元は
       # 見られない（error を 1 行残す）。⚠ 例外を上げた場合も同じ。
+      # ⚠ `ps` が使えない環境で宣言した場合も、呼び出しのたびに 1 行鳴る。抑えない — 身元を
+      # 確かめられないまま答えた記録が、その行しか無い (#699)。
       # 🔴🔴 **7.0.0 から、そのとき `stop` / `restart` は送らずに exit 1 で止まる (#756)。**
       def process_pattern
         return nil
@@ -84,17 +94,25 @@ module Ginseng
       # `bin/xxx_daemon.rb stop` まで「うちの常駐」と答えると、`stop` がそこへ送る。
       # ⚠ `restart` も常駐の姿 — `run_restart` は fork した子がそのまま `run_start` へ進む。
       def launcher_pattern(script)
-        return %r{(?:\A|[\s/])#{Regexp.escape(script)} (?:start|restart)(?:\s|\z)}
+        return %r{(?:\A|[\s/])#{escape_argument(script)} (?:start|restart)(?:\s|\z)}
       end
 
       # `exec` した直後の姿（`ruby .../bin/puma --config <path>`）。
       # ⚠ **引数は末尾まで一致させる**（`<path>.bak` を拾わない）。フルパスを渡せば、
       # 同じホストの別のチェックアウトと見分けられる。
       def exec_pattern(*args)
-        return %r{(?:\A|[\s/])#{args.map {|v| Regexp.escape(v.to_s)}.join(' ')}(?:\s|\z)}
+        return %r{(?:\A|[\s/])#{args.map {|v| escape_argument(v)}.join(' ')}(?:\s|\z)}
       end
 
       private
+
+      # ⚠ ロケールが UTF-8 でないと、`__dir__` などから作ったパスには UTF-8 のラベルが付かない。
+      # そのままだと、非 ASCII を含むときに `ps` の行と照合できない (#699)。
+      def escape_argument(value)
+        text = value.to_s
+        text = text.dup.force_encoding(Encoding::UTF_8) unless text.ascii_only?
+        return Regexp.escape(text)
+      end
 
       # その番号は、うちの常駐ではないと言い切れるか。
       #
@@ -218,7 +236,7 @@ module Ginseng
       def capture_ps(found)
         deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + ps_timeout
         reader, writer = IO.pipe
-        child = Process.spawn('ps', '-ww', '-o', 'command=', '-p', found.to_s,
+        child = Process.spawn(PS_ENV, 'ps', '-ww', '-o', 'command=', '-p', found.to_s,
           in: File::NULL, out: writer, err: File::NULL)
         writer.close
         out = read_ps(reader, deadline)
@@ -235,7 +253,7 @@ module Ginseng
         return PS_TIMEOUT
       end
 
-      # ⚠ ラベルは `Open3.capture2` と同じ（BINARY のままだと、非 ASCII を含むパターンの照合が落ちる）。
+      # ⚠ ラベルは `PS_ENV` に合わせる（食い違うと、非 ASCII を含むパターンの照合が落ちる）。
       # ⚠ 締切は毎回見る — 途切れずに出し続ける相手では、`wait_readable` が待たずに真を返し続ける。
       def read_ps(reader, deadline)
         out = +''
@@ -244,7 +262,7 @@ module Ginseng
           raise_ps_timeout! unless reader.wait_readable(ps_remaining(deadline))
           out << reader.readpartial(4096)
         rescue EOFError
-          return out.force_encoding(Encoding.default_external)
+          return out.force_encoding(Encoding::UTF_8)
         end
       end
 
