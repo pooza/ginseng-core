@@ -62,6 +62,7 @@ module Ginseng
 
       # `ps` に渡すロケール (#699)。叩く側のロケールに任せると、非 ASCII の引数の見え方が変わり、
       # 本物を他人と答える（実測: `C` では Linux が `?`、FreeBSD が `\M-c\M^B…` にする）。
+      # ⚠ `C.UTF-8` の無い OS では `C` と同じ見え方になる（Debian 13 と FreeBSD 15.2 にはある）。
       PS_ENV = {'LC_ALL' => 'C.UTF-8'}.freeze
       private_constant :PS_TIMEOUT, :PS_ENV
 
@@ -75,8 +76,9 @@ module Ginseng
       # ⚠ **部分一致を広く取らないこと** — 他人を「うちの常駐」と答えると、従来どおり
       # 「already running」で起動せず、`stop` はそこへ TERM を送る。
       # ⚠ 非 ASCII の文字は UTF-8 で書けば当たる（`ps` は UTF-8 のロケールで呼ぶ。#699）。
-      # ⚠⚠ **空白以外の制御文字とバックスラッシュは避ける** — FreeBSD の `ps` は `\011` や `\\` に
-      # 書き換える。同じく FreeBSD では、`-ww` でも 2048 バイトで切れる（15.2 で実測）。
+      # 自分で組む正規表現にパスなどを埋めるなら、先に UTF-8 のラベルを付ける（下の 2 つは中で付ける）。
+      # ⚠⚠ **制御文字（タブ・改行も）とバックスラッシュは避ける** — `ps` が書き換える（FreeBSD では
+      # `\011` や `\\`、Linux ではタブが `?`）。FreeBSD では、`-ww` でも 2048 バイトで切れる（15.2 で実測）。
       # ⚠ 書き換えられるプロセス名の可変部（sidekiq の `[0 of 5 busy]`）には
       # 錨を打たない — 書き換えの途中の姿が見えることがある。
       # 🔴 **`Regexp` を返すこと。** 文字列を返すと「分からない」扱いになり、身元は
@@ -101,15 +103,15 @@ module Ginseng
       # ⚠ **引数は末尾まで一致させる**（`<path>.bak` を拾わない）。フルパスを渡せば、
       # 同じホストの別のチェックアウトと見分けられる。
       def exec_pattern(*args)
-        return %r{(?:\A|[\s/])#{args.map {|v| escape_argument(v)}.join(' ')}(?:\s|\z)}
+        return %r{(?:\A|[\s/])#{args.map {|v| escape_argument(v.to_s)}.join(' ')}(?:\s|\z)}
       end
 
       private
 
       # ⚠ ロケールが UTF-8 でないと、`__dir__` などから作ったパスには UTF-8 のラベルが付かない。
       # そのままだと、非 ASCII を含むときに `ps` の行と照合できない (#699)。
-      def escape_argument(value)
-        text = value.to_s
+      # 🔴 ここで `to_s` しない。`launcher_pattern(nil)` が黙って通り、本物を他人と答える。
+      def escape_argument(text)
         text = text.dup.force_encoding(Encoding::UTF_8) unless text.ascii_only?
         return Regexp.escape(text)
       end
