@@ -233,13 +233,12 @@ module Ginseng
     end
 
     # ⚠ 並行して動く利用側では直前の `info` 行と対応が付かないので、`method` / `url` を添える。
-    # ⚠ `mkcol` の応答（`Net::HTTPResponse`）からも `Location` を読む。
     def test_refused_line_tells_the_request
-      stub_request(:mkcol, @url).to_return(status: 301, headers: {'Location' => '/moved/'})
+      stub_request(:post, @url).to_return(status: 301, headers: {'Location' => '/moved/'})
 
-      logged = capture_error_log {assert_raise(GatewayError) {@http.mkcol('/api')}}
+      logged = capture_error_log {assert_raise(GatewayError) {@http.post('/api')}}
 
-      assert_equal(:MKCOL, logged.first[:method])
+      assert_equal(:POST, logged.first[:method])
       assert_equal(@url, logged.first[:url])
       assert_equal("#{ORIGIN}/moved/", logged.first[:location])
     end
@@ -526,15 +525,6 @@ module Ginseng
         })
       end
       assert_not_requested(:post, ELSEWHERE)
-    end
-
-    # ⚠ **`mkcol` は `Net::HTTP` を直に使うので追従の概念が無い**が、応答は見る。
-    # 🔴 `Net::HTTPResponse#code` は **String** を返すので、Integer だけを見ていると
-    # ここだけ黙って素通りする。
-    def test_mkcol_does_not_return_a_redirect_silently
-      stub_request(:mkcol, @url).to_return(status: 301, headers: {'Location' => ELSEWHERE})
-
-      assert_raise(GatewayError) {@http.mkcol('/api')}
     end
 
     # 🔴🔴 **`upload` の継ぎ目を測る (#653・リリース前レビュー観点②)。**

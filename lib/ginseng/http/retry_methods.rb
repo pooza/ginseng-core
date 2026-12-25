@@ -18,7 +18,6 @@ module Ginseng
       URI_ERRORS = [HTTParty::UnsupportedURIScheme, ::URI::Error, Addressable::URI::InvalidURIError].freeze
 
       # 送れるスキーム (#792)。⚠ `webcal` は HTTParty が受け付ける（カレンダーの購読に使われる）。
-      # ⚠ `mkcol` は HTTParty を通らないので、`webcal` は送れない。
       SENDABLE_SCHEMES = ['http', 'https', 'webcal'].freeze
 
       private
@@ -312,13 +311,9 @@ module Ginseng
 
       # 応答からヘッダを取り出す。
       #
-      # ⚠⚠ **応答の型が 2 つある (#549)。** `HTTParty::Response` は `headers` を
-      # 持つが、`#mkcol` が添える `Net::HTTPResponse` は持たず `response[name]`
-      # で読む。⚠ **`HTTParty::Response#[]` は body（パース結果）を引く**ので、
-      # `headers` を先に見ること。
+      # ⚠ **`HTTParty::Response#[]` は body（パース結果）を引く**ので、`headers` から読む (#549)。
       def response_header(response, name)
         return response.headers[name] if response.respond_to?(:headers)
-        return response[name] if response.respond_to?(:[])
         return nil
       end
 

@@ -4,7 +4,6 @@ require 'open3'
 require 'securerandom'
 require 'shellwords'
 require 'timeout'
-require 'facets/time'
 
 module Ginseng
   class CommandLine
@@ -182,14 +181,14 @@ module Ginseng
       sink = stream_sink(io)
       max_bytes = byte_limit(max_bytes, timeout)
       @stdout, @stderr, @status, @pid = nil
-      secs = Time.elapse do
-        if (deadline?(timeout) || max_bytes) && !environment_class.win?
-          capture_until(timeout, sink, max_bytes)
-        else
-          block = proc {capture(sink)}
-          timeout ? Timeout.timeout(timeout, &block) : block.call
-        end
+      start = monotonic
+      if (deadline?(timeout) || max_bytes) && !environment_class.win?
+        capture_until(timeout, sink, max_bytes)
+      else
+        block = proc {capture(sink)}
+        timeout ? Timeout.timeout(timeout, &block) : block.call
       end
+      secs = monotonic - start
       @pid = @status.pid
       @status = @status.to_i
       log_exec(secs, success: @status.zero?)
@@ -201,9 +200,9 @@ module Ginseng
     end
 
     def exec_system
-      start = Time.now
+      start = monotonic
       result = system(*spawn_args, **spawn_options)
-      log_exec(Time.now - start, success: result)
+      log_exec(monotonic - start, success: result)
     end
 
     # サブプロセスへ渡す環境変数の、**親の環境に重ねる分**。Bundler.unbundled_env が剥がすのは

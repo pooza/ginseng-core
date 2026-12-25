@@ -214,25 +214,6 @@ module Ginseng
       return request_with_body(:put, uri, options)
     end
 
-    # ⚠ options[:host_validator] は get と同じに効く (#795)。リダイレクトは追わないので、見るのは 1 回。
-    def mkcol(uri, options = {})
-      uri = parse_request_uri(:mkcol, uri)
-      address = approve_hop(:mkcol, uri, uri, options[:host_validator])
-      repeat(:mkcol, uri, start = Time.now, quiet: options[:quiet_statuses]) do
-        net_uri = ::URI.parse(uri.normalize.to_s)
-        http = Net::HTTP.new(net_uri.host, net_uri.port)
-        http.use_ssl = net_uri.scheme == 'https'
-        PinnedAddressAdapter.pin_connection(http, address)
-        request = Net::HTTP::Mkcol.new(net_uri.request_uri)
-        create_headers(options[:headers]).each {|k, v| request[k] = v}
-        response = http.request(request)
-        code = response.code.to_i
-        log(method: :mkcol, url: uri, status: code, start:)
-        bad_response!(response, code) unless code < 400
-        return response
-      end
-    end
-
     def upload(uri, file, options = {})
       return File.open(file, 'rb') {|f| upload(uri, f, options)} if file.is_a?(String)
       method = options[:method] || :post
@@ -334,8 +315,8 @@ module Ginseng
     # ⚠ message の書式は変えない。`source_status` の正規表現フォールバックや、
     # 呼び出し側の文字列マッチ (mulukhiya-toot-proxy の annict_service 等) が
     # これに依存している。**添えるだけ**にとどめる (mulukhiya-toot-proxy#4480)。
-    def bad_response!(response, code = nil)
-      error = GatewayError.new("Bad response #{code || response.code}")
+    def bad_response!(response)
+      error = GatewayError.new("Bad response #{response.code}")
       error.response = response
       raise error
     end

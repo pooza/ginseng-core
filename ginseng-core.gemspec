@@ -15,7 +15,7 @@ Gem::Specification.new do |spec|
   spec.metadata['homepage_uri'] = package['url']
   spec.metadata['rubygems_mfa_required'] = 'true'
   spec.require_paths = ['lib']
-  spec.required_ruby_version = '>=3.3', '<5.0'
+  spec.required_ruby_version = '>=3.4', '<5.0'
 
   # ⚠⚠ **下限は「外さない。より高い修正版へ上げるだけ」** — pooza/ginseng-style の
   # docs/workflow.md「依存の制約に『なぜ』を書く」。⚠ **いま lock に入っている版は
@@ -45,7 +45,6 @@ Gem::Specification.new do |spec|
   # `>=6.0.2,<6.0.4`）。⚠ 低い系列の修正版を床にすると高い系列の未修正版が入る。
   spec.add_dependency 'erb', '>=6.0.4' # CVE-2026-41316
   spec.add_dependency 'etc'
-  spec.add_dependency 'facets'
   # 🔴 **上限の由来が記録されていない (#615)。** 2022-12-30 の `322381f`（#420、
   # 件名 `fileutils 1.7` だけで本文なし）が `~>1.6.0` から移しただけで、
   # **事故なのか単に当時の版へ追随しただけなのかが分からない**。⚠⚠ **分から
@@ -65,7 +64,7 @@ Gem::Specification.new do |spec|
   spec.add_dependency 'mail', '>=2.5.5' # CVE-2011-0739, CVE-2012-2139, CVE-2012-2140, CVE-2015-9097
   spec.add_dependency 'net-protocol'
   spec.add_dependency 'net-smtp'
-  # ⚠ 1.19.4 の required_ruby_version は `>= 3.2` で、この gem の `>=3.3` より
+  # ⚠ 1.19.4 の required_ruby_version は `>= 3.2` で、この gem の `>=3.4` より
   # 緩いので利用側を Ruby の版で押し出さない（実測）。
   # GHSA-c4rq-3m3g-8wgx ほか 10 件（1.19.1 / 1.19.3 / 1.19.4 で修正）
   spec.add_dependency 'nokogiri', '>=1.19.4'
@@ -76,7 +75,7 @@ Gem::Specification.new do |spec|
   # ⚠⚠ **`Ginseng::PublicHost` が、外部の決めた名前を `Resolv::DNS` で引く (#660)。**
   # 🔴 床が無いと Ruby 同梱の版（4.0 は 0.7.0・3.4 は 0.7.1）が読み込まれ、悪意のある
   # DNS 応答でメモリが増え続ける（実測: 300 回の解決で定数が 34 → 12034）。
-  # ⚠ 0.7.2 の required_ruby_version は `>= 2.3.0` で、この gem の `>=3.3` を押し出さない。
+  # ⚠ 0.7.2 の required_ruby_version は `>= 2.3.0` で、この gem の `>=3.4` を押し出さない。
   # ⚠ **外してよい条件**: 対応する Ruby がすべて 0.7.2 以上を同梱したとき。
   spec.add_dependency 'resolv', '>=0.7.2' # CVE-2026-80212, CVE-2026-80213
   spec.add_dependency 'sanitize', '>=6.0.2' # CVE-2023-36823

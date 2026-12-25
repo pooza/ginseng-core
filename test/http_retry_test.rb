@@ -255,16 +255,6 @@ module Ginseng
       assert_equal([120] * (@http.retry_limit - 1), @slept)
     end
 
-    # ⚠ mkcol は Net::HTTPResponse を添える。**headers を持たない**ので、
-    # `response[name]` でも読めること (#549)。
-    def test_retry_after_is_read_from_net_http_response
-      stub_request(:mkcol, @url).to_return(status: 429, headers: {'Retry-After' => '3'})
-
-      assert_raise(GatewayError) {capture_sleep {@http.mkcol('/api')}}
-
-      assert_equal([3] * (@http.retry_limit - 1), @slept)
-    end
-
     # ⚠⚠ **待ちが長すぎて諦めた回は、それと分かる行を残す (#662)。** `count: 1` の
     # 1 本だけでは `retry_limit` を使い切った回と区別できない。
     def test_log_tells_retry_after_too_long
@@ -411,15 +401,6 @@ module Ginseng
       assert_empty(logged)
     end
 
-    # ⚠ `mkcol` にも効く（応答は `Net::HTTPResponse` で、状態コードは文字列）。
-    def test_quiet_statuses_on_mkcol
-      stub_request(:mkcol, @url).to_return(status: 405)
-
-      logged = capture_log {assert_raise(GatewayError) {@http.mkcol('/api', quiet_statuses: [405])}}
-
-      assert_empty(logged)
-    end
-
     # ⚠ `upload` は options を組み直すので、validator の経路へ写していることを固定する。
     def test_quiet_statuses_on_upload_with_validator
       stub_request(:post, @url).to_return(status: 403)
@@ -528,7 +509,7 @@ module Ginseng
 
     # 🔴🔴 **読めない要求先の URL も `GatewayError` に包む (#770)。** addressable 2.10.0 は
     # `create_uri`（`repeat` の外）で弾くので、素の `InvalidURIError` が抜けていた。
-    # ⚠ 入口は 4 つ（`request` / `request_with_body` / `upload` / `mkcol`）。行も 1 本残し、
+    # ⚠ 入口は 3 つ（`request` / `request_with_body` / `upload`）。行も 1 本残し、
     # 例外・`cause` の連鎖・行のどこにも秘密もホストも出さない。
     def test_unparsable_request_uri_is_wrapped
       urls = ['https://ho st.example/?token=SECRET', 'https://user:SECRET@ho st/', 'http://h.example:99999/?k=SECRET']
@@ -551,13 +532,12 @@ module Ginseng
       end
     end
 
-    # 入口は 4 つ（`request` / `request_with_body` / `upload` / `mkcol`）。
+    # 入口は 3 つ（`request` / `request_with_body` / `upload`）。
     def request_calls
       return {
         get: ->(url) {@http.get(url)},
         post: ->(url) {@http.post(url, body: {})},
         upload: ->(url) {@http.upload(url, StringIO.new('x'))},
-        mkcol: ->(url) {@http.mkcol(url)},
       }
     end
 

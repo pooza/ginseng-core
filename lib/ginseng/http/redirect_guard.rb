@@ -68,15 +68,6 @@ module Ginseng
         return guard_response(super, options[:method] || :post, uri)
       end
 
-      # ⚠ **`mkcol` は `Net::HTTP` を直に使うので、そもそもリダイレクトを追わない。**
-      # ⚠⚠ **それでも応答は見る** — 3xx を黙って返すと「作れていないのに成功」に
-      # なる（pooza/ginseng-fediverse#282 が投稿の口で塞いだのと同じ形）。
-      # ⚠ この gem の利用側に `mkcol` の呼び出しは実測でゼロ（`ginseng-*` 7 本と
-      # アプリ側 4 本を走査）。
-      def mkcol(uri, options = {})
-        return guard_response(super, :mkcol, uri)
-      end
-
       private
 
       # 🔴🔴 **`upload` は渡した options をそのまま使わない。** ⚠⚠ multipart 用の hash を
@@ -225,7 +216,6 @@ module Ginseng
       # 動く利用側では、直前の `info` 行と対応が付かない。
       def guard_response(response, method, uri)
         code = response.respond_to?(:code) ? response.code : nil
-        code = code.to_i if code.is_a?(String)
         return response unless code.is_a?(Integer)
         return response unless code.between?(300, 399)
         return response if code == NOT_MODIFIED
@@ -262,7 +252,6 @@ module Ginseng
       # 🔴🔴 **`scheme://` の形でも、クエリは落とす (#717)。** 行き先は相手が選んだ URL で、伏せる
       # 一覧に無い名前の資格情報（`oauth_token` / `ticket` など）を運ぶ。追った先のホップの `url:` と
       # 同じ扱い（→ `HostValidationMethods#hop_log_uri`）。
-      # ⚠ `mkcol` の応答（`Net::HTTPResponse`）は `headers` を持たない（`response_header`）。
       def redirect_target(response, base)
         location = response_header(response, 'location').to_s.b.strip
         return nil if location.empty?
