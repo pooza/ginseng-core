@@ -955,6 +955,26 @@ module Ginseng
       end
     end
 
+    # ⚠ 起動スクリプトの側も、ラベルに依らず当たる (#699)。
+    def test_launcher_pattern_accepts_any_label
+      line = 'ruby bin/キュア_daemon.rb start'
+      [Encoding::UTF_8, Encoding::US_ASCII, Encoding::BINARY].each do |encoding|
+        pattern = create.launcher_pattern((+'キュア_daemon.rb').force_encoding(encoding))
+
+        assert_match(pattern, line, encoding.to_s)
+      end
+    end
+
+    # 🔴 **`nil` を黙って通さない (#699)。** 通すと本物を他人と答え、`start` が 2 本目を立てる。
+    def test_launcher_pattern_with_nil_is_not_a_mismatch
+      daemon = identified(nil, 'ruby bin/exp_daemon.rb start')
+      daemon.define_singleton_method(:process_pattern) {launcher_pattern(nil)}
+
+      assert_equal(:alive, daemon.alive_state_of(Process.pid))
+      assert_equal([[:error, 'process identity unavailable']],
+        daemon.logs.map {|severity, message| [severity, message[:message]]})
+    end
+
     # 🔴🔴 **`ps` の出力を最後まで読む (#699)。** ⚠⚠ 途中で切ると、本物を他人と答える
     # （`start` が 2 本目を立てる）。⚠ ラベルも見る — BINARY だと非 ASCII のパターンで落ちる。
     def test_process_command_line_reads_ps_to_the_end
