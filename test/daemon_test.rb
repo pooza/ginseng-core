@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'open3'
+
 module Ginseng
   # デーモンの停止・起動判断 (#509 / #510)。
   #
@@ -929,6 +931,30 @@ module Ginseng
       end
     end
 
+    # 🔴 **叩く側のロケールで、答えを変えない (#699)。** `C` では、非 ASCII のパスを持つ本物を
+    # 他人と答えていた。⚠ パスのラベルも UTF-8 でなくなるので、別のプロセスで丸ごと測る。
+    def test_identity_does_not_depend_on_the_locale
+      script = <<~'RUBY'
+        require 'ginseng'
+        path = ARGV.first
+        child = Process.spawn(RbConfig.ruby, '-e', 'sleep 60', '--', path, out: File::NULL, err: File::NULL)
+        daemon = Ginseng::Daemon.new
+        daemon.define_singleton_method(:process_pattern) {exec_pattern(path)}
+        puts daemon.send(:identity_state, child)
+        daemon.define_singleton_method(:process_pattern) {exec_pattern("#{path}.bak")}
+        puts daemon.send(:identity_state, child)
+        Process.kill('KILL', child)
+        Process.wait(child)
+      RUBY
+      ['C', 'C.UTF-8'].each do |locale|
+        out, status = Open3.capture2e({'LC_ALL' => locale}, RbConfig.ruby, '-I', File.join(Environment.dir, 'lib'),
+          '-e', script, '/tmp/キュア/設定.rb')
+
+        assert_predicate(status, :success?, out)
+        assert_equal(['match', 'mismatch'], out.lines.map(&:chomp).last(2), "#{locale}: #{out}")
+      end
+    end
+
     # 🔴🔴 **`ps` の出力を最後まで読む (#699)。** ⚠⚠ 途中で切ると、本物を他人と答える
     # （`start` が 2 本目を立てる）。⚠ ラベルも見る — BINARY だと非 ASCII のパターンで落ちる。
     def test_process_command_line_reads_ps_to_the_end
@@ -936,7 +962,7 @@ module Ginseng
         line = create.send(:process_command_line, Process.pid)
 
         assert_equal('ruby bin/exp_daemon.rb start', line)
-        assert_equal(Encoding.default_external, line.encoding)
+        assert_equal(Encoding::UTF_8, line.encoding)
       end
     end
 
